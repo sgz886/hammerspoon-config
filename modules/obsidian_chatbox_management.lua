@@ -30,7 +30,7 @@ function M.main()
   local name = app and app:name() or ""
 
   if name ~= common.OBSIDIAN_APP then
-    window_control.focus_app(common.OBSIDIAN_APP)
+    --window_control.focus_app(common.OBSIDIAN_APP)
     return
   end
 

@@ -14,6 +14,7 @@ local kirocli_copy_and_send_to_chatbox_translate = require("modules.kiro-cli_cop
 -- 批量绑定（推荐做法）
 local toggleAppBindings = {
   {mods = {"option"}, key = "space", app = common.CHATBOX_APP},
+  {mods = {"control"}, key = "space", app = common.OBSIDIAN_APP},
 }
 
 for _, b in ipairs(toggleAppBindings) do
