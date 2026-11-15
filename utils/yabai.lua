@@ -82,4 +82,64 @@ function M.command(...)
     return true
 end
 
+-- ──────────── 重启 yabai ────────────
+-- 正在重启时 = 等待中的回调列表；空闲时 = nil
+local restartCallbacks = nil
+-- ⚠️ timer 必须存成 module 级变量，不然会被 GC，等待静默失效
+local restartTimer = nil
+
+local RESTART_TIMEOUT = 15   -- 等 yabai 重新能响应的上限（秒）
+local RESTART_GRACE   = 0.5  -- 重启命令发出后先等一下，免得问到还没退出的旧进程
+local RESTART_POLL    = 0.25
+
+--- yabai 是不是正在重启
+-- @return boolean
+function M.isRestarting()
+    return restartCallbacks ~= nil
+end
+
+--- 重启 yabai 服务（yabai --restart-service），等它重新能响应查询后回调
+-- ⭐ 为什么要重启：比 yabai 先启动的 App（开机登录项），yabai 拿不到它窗口的 AX 引用，
+--    挪窗口会报 "could not locate the window to act on!"。重启 yabai 会重新抓一遍窗口，实测能修好。
+-- ⭐ 重启期间再调用不会重复重启，只是把回调排进去，一起等这次的结果。
+-- ⭐ 异步：命令本身很快，但 yabai 起来要 1~2 秒，这段时间靠 timer 轮询，不阻塞 Hammerspoon。
+-- @param onDone function?  onDone(ok, err)：ok = yabai 已重新可用
+function M.restartService(onDone)
+    if restartCallbacks then
+        if onDone then table.insert(restartCallbacks, onDone) end
+        return
+    end
+    restartCallbacks = {}
+    if onDone then table.insert(restartCallbacks, onDone) end
+
+    local function finish(ok, err)
+        local callbacks = restartCallbacks
+        restartCallbacks, restartTimer = nil, nil
+        print(ok and "[yabai] ✅ 已重启" or ("[yabai] ❌ 重启失败: " .. tostring(err)))
+        for _, cb in ipairs(callbacks) do cb(ok, err) end
+    end
+
+    if not M.isAvailable() then
+        return finish(false, string.format("找不到 yabai 可执行文件: %s", M.binary))
+    end
+
+    print("[yabai] 🔄 重启中（yabai --restart-service）")
+    local output, ok = hs.execute(shellQuote(M.binary) .. " --restart-service 2>&1")
+    if not ok then
+        return finish(false, (output or ""):gsub("%s+$", ""))
+    end
+
+    local deadline = hs.timer.secondsSinceEpoch() + RESTART_TIMEOUT
+    local function alive() return M.query("--displays") ~= nil end
+    restartTimer = hs.timer.doAfter(RESTART_GRACE, function()
+        restartTimer = hs.timer.waitUntil(
+            function() return alive() or hs.timer.secondsSinceEpoch() > deadline end,
+            function()
+                if alive() then return finish(true) end
+                finish(false, string.format("等了 %d 秒 yabai 还是没响应", RESTART_TIMEOUT))
+            end,
+            RESTART_POLL)
+    end)
+end
+
 return M

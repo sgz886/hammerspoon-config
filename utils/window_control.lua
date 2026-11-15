@@ -95,6 +95,60 @@ local function getWindowInfo(windowId)
     return info
 end
 
+-- ──────────── yabai 拿不到窗口时：重启 yabai → 重试 1 次 → 还不行就让用户重启 App ────────────
+-- ⚠️ 实测：开机时比 yabai 先启动的 App（登录项），yabai 拿不到它窗口的 AX 引用，
+--    query 里 can-move / has-ax-reference 都是 false，这时 `yabai -m window <id> --space N`
+--    必报 "could not locate the window to act on!"。hs.window 那边一切正常，所以只有 yabai 这一步会挂。
+--    修法：重启 yabai（重新抓一遍窗口，实测能修好）；还不行就只能重启那个 App。
+
+-- 「已经转入异步重试」的返回值：调用方看到它就别再当成同步的成功 / 失败处理
+local PENDING = {}
+
+-- 这次 yabai 挪窗口失败，是不是「yabai 拿不到窗口」这一类（重启 yabai 有可能修好的那种）
+-- @param windowId number
+-- @param err string?  yabai 命令的报错
+-- @return boolean
+local function isUnmovableFailure(windowId, err)
+    if err and err:find("could not locate the window", 1, true) then return true end
+    local info = getWindowInfo(windowId)
+    return info ~= nil and (info["can-move"] == false or info["has-ax-reference"] == false)
+end
+
+-- 重启后还是不行时的提示
+local function restartAppHint(appName)
+    return string.format("重启 yabai 后还是控制不了 '%s' 的窗口，请重启一下 %s", appName, appName)
+end
+
+-- 弹 alert → 重启 yabai → 跑一次 retry
+-- ⭐ retry 自己负责报错（失败时调 fail(restartAppHint(...))），这里不重复弹
+-- @param appName string
+-- @param retry function     () -> ok, err
+-- @param onFinish function? onFinish(ok)：重试的最终结果
+local function restartYabaiThenRetry(appName, retry, onFinish)
+    local msg = string.format("🔄 yabai 控制不了 '%s' 的窗口，正在重启 yabai 后重试…", appName)
+    print("[window_control] " .. msg)
+    hs.alert.show(msg)
+
+    yabai.restartService(function(restarted, err)
+        local ok = false
+        if restarted then
+            ok = retry() == true
+        else
+            fail(string.format("yabai 重启失败（%s），请重启一下 %s", tostring(err), appName))
+        end
+        if onFinish then onFinish(ok) end
+    end)
+end
+
+-- yabai 正在重启时，挡掉这次操作（重启期间所有 yabai 查询都会失败）
+-- @return boolean  true = 被挡掉了
+local function blockedByYabaiRestart()
+    if not yabai.isRestarting() then return false end
+    print("[window_control] yabai 正在重启，忽略这次调用")
+    hs.alert.show("⏳ yabai 正在重启，稍后再试")
+    return true
+end
+
 -- yabai 的 display index → 对应的 hs.screen 对象
 -- ⭐ 靠 uuid 对上：yabai 的 display uuid 和 hs.screen:getUUID() 是同一个值，
 --    所以不用硬编码屏幕号，插拔显示器都不影响。
@@ -162,7 +216,11 @@ local readyWaits = {}
 -- 把窗口挪到「它所在屏幕正在显示的 space」，然后聚焦
 -- ⭐ 顺序很关键：先挪窗口、后聚焦。反过来的话 macOS 会先切到窗口原来那个 space（带动画），
 --    老实现正是被这一点逼着「focus 之前先把目标 space 记下来」的。
-local function pullWindowIntoView(win, appName)
+-- ⭐ yabai 拿不到这个窗口时：重启 yabai 后重试 1 次（异步），这时返回 PENDING，
+--    重试结果交给 onRetryDone(ok)。onRetryDone 为 nil 表示「这次已经是重试」，再失败就让用户重启 App。
+-- @param onRetryDone function?  第一次调用必传
+-- @return true | PENDING | false, string
+local function pullWindowIntoView(win, appName, onRetryDone)
     local id = win:id()
     if not id then return fail(string.format("'%s' 的窗口拿不到 id", appName)) end
 
@@ -183,7 +241,16 @@ local function pullWindowIntoView(win, appName)
                 info.display, visible.index))
         end
         local ok, cmdErr = yabai.command("window", id, "--space", visible.index)
-        if not ok then return fail(cmdErr) end
+        if not ok then
+            if not isUnmovableFailure(id, cmdErr) then return fail(cmdErr) end
+            -- 这已经是重试了 → 只能让用户重启 App
+            if not onRetryDone then return fail(restartAppHint(appName)) end
+            -- 第一次 → 重启 yabai 后整个流程重跑一遍（space 状态可能变了，重新查）
+            restartYabaiThenRetry(appName,
+                function() return pullWindowIntoView(win, appName, nil) end,
+                onRetryDone)
+            return PENDING
+        end
         print(string.format("[window_control] '%s' space %d → %d（屏幕 %d）",
             appName, info.space, visible.index, info.display))
     end
@@ -204,16 +271,17 @@ end
 -- ⚠️ 私有：连按保护和就绪等待都在 focus_app 里，绕过它直接调这条路会丢掉那两层保护，
 --    所以只给 focus_app 用，不对外暴露。
 -- @param appName string  应用名，如 "Obsidian"
--- @return boolean  是否成功
+-- @param onRetryDone function  转入「重启 yabai 重试」时，重试结果的回调 onRetryDone(ok)
+-- @return true | PENDING | false  是否成功；PENDING = 已转入异步重试
 -- @return string?  失败原因
-local function focusAppToCurrentSpace(appName)
+local function focusAppToCurrentSpace(appName, onRetryDone)
     if invalidAppName(appName) then
         return fail(string.format("appName 必须是非空字符串，收到 '%s'", tostring(appName)))
     end
 
     local app = getRunningApp(appName)
     local win = app and app:mainWindow()
-    if win then return pullWindowIntoView(win, appName) end
+    if win then return pullWindowIntoView(win, appName, onRetryDone) end
 
     print(string.format("[window_control] '%s' 没有窗口，交给 launchOrFocus", appName))
     if not hs.application.launchOrFocus(appName) then
@@ -937,7 +1005,9 @@ function M.focus_app(appName, onReady, timeout)
         return fail(string.format("appName 必须是非空字符串，收到 '%s'", tostring(appName)))
     end
 
-    -- 上一次调用还在等这个 App 就绪 → 这次是连按，直接丢掉
+    if blockedByYabaiRestart() then return true end
+
+    -- 上一次调用还在等这个 App 就绪（或在等 yabai 重启后的重试）→ 这次是连按，直接丢掉
     if readyWaits[appName] then
         print(string.format("[window_control] 还在等 '%s' 就绪，忽略这次调用", appName))
         hs.alert.show("还在等" .. appName.. "就绪，忽略这次调用")
@@ -963,7 +1033,19 @@ function M.focus_app(appName, onReady, timeout)
             ok, err = fail(string.format("聚焦不了 '%s'", appName))
         end
     else
-        ok, err = focusAppToCurrentSpace(appName)
+        -- 转入「重启 yabai 重试」后，重试成功才开始等就绪
+        local retryFinished = false
+        ok, err = focusAppToCurrentSpace(appName, function(retryOk)
+            retryFinished = true
+            readyWaits[appName] = nil
+            if retryOk then whenAppReady(appName, onReady, timeout, settle) end
+        end)
+        if ok == PENDING then
+            -- 重试期间也算「还没就绪」，用 PENDING 占住锁，拦掉连按
+            -- （retryFinished：万一回调是同步跑完的，就别再上锁，不然锁永远放不掉）
+            if not retryFinished then readyWaits[appName] = PENDING end
+            return true
+        end
     end
 
     -- 聚焦成功就盯着它到就绪：既是 onReady 的触发条件，也是下一次连按的拦截依据
@@ -982,6 +1064,7 @@ function M.move_focused_window_with_direction(direction)
     if not step then
         return fail(string.format("方向只能是 left 或 right，收到 '%s'", tostring(direction)))
     end
+    if blockedByYabaiRestart() then return true end
 
     local win, winErr = getFocusedWindow()
     if not win then return fail(winErr) end
@@ -1007,23 +1090,41 @@ function M.move_focused_window_with_direction(direction)
     local wrapped = (step > 0 and currentPos == #spaces)
                  or (step < 0 and currentPos == 1)
 
-    local ok, cmdErr = yabai.command("window", win.id, "--space", target.index)
-    if not ok then return fail(cmdErr) end
+    -- 挪成功后的日志 + 绕圈提示（同步成功和重试成功共用）
+    local function reportMoved()
+        print(string.format("[window_control] ✅ '%s' 已从 space %d 移到 space %d（屏幕 %d，方向 %s）",
+            win.app or "?", win.space, target.index, win.display, direction))
 
-    print(string.format("[window_control] ✅ '%s' 已从 space %d 移到 space %d（屏幕 %d，方向 %s）",
-        win.app or "?", win.space, target.index, win.display, direction))
-
-    if wrapped then
-        local msg
-        if step > 0 then
-            msg = string.format("🔄 已到最右一格，绕回第 1 格（space %d → %d）", win.space, target.index)
-        else
-            msg = string.format("🔄 已到最左一格，绕到最后 1 格（space %d → %d）", win.space, target.index)
+        if wrapped then
+            local msg
+            if step > 0 then
+                msg = string.format("🔄 已到最右一格，绕回第 1 格（space %d → %d）", win.space, target.index)
+            else
+                msg = string.format("🔄 已到最左一格，绕到最后 1 格（space %d → %d）", win.space, target.index)
+            end
+            hs.alert.show(msg)
+            print("[window_control] " .. msg)
         end
-        hs.alert.show(msg)
-        print("[window_control] " .. msg)
     end
 
+    local ok, cmdErr = yabai.command("window", win.id, "--space", target.index)
+    if not ok then
+        -- 失败了才去查原因（成功路径不多起一个 yabai 子进程）
+        if not isUnmovableFailure(win.id, cmdErr) then return fail(cmdErr) end
+
+        -- 重启 yabai 后只重试这一条命令：重启要 1~2 秒，这期间焦点可能已经换了窗口，
+        -- 重新取「当前聚焦窗口」会挪错。window id / space index 重启前后不变。
+        local appName = win.app or "?"
+        restartYabaiThenRetry(appName, function()
+            local retryOk = yabai.command("window", win.id, "--space", target.index)
+            if not retryOk then return fail(restartAppHint(appName)) end
+            reportMoved()
+            return true
+        end)
+        return true
+    end
+
+    reportMoved()
     return true
 end
 
