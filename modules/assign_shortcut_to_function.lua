@@ -24,7 +24,8 @@ for _, b in ipairs(toggleAppBindings) do
 end
 
 -- individual bindings
-hs.hotkey.bind({"ctrl", "cmd"}, "z", obsidian_chatbox_management.main)
+-- todo: 移除下面的实现, 因为在 Obsidian 端实现了
+--hs.hotkey.bind({"ctrl", "cmd"}, "z", obsidian_chatbox_management.main)
 
 hs.hotkey.bind({"cmd", "alt"}, "t", kirocli_copy_and_send_to_chatbox_translate.main)
 

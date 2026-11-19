@@ -1,3 +1,4 @@
+hs.window.animationDuration = 0
 -- 加载各个模块
 require("hs.ipc")    -- 防止 error: can't access Hammerspoon message port Hammerspoon
 
@@ -12,6 +13,7 @@ require("modules.sleep_mute")
 test = require("modules.test")
 require("modules.unlock_watcher").start()
 require("modules.assign_shortcut_to_function")
+window_control= require("utils.window_control")
 
 cursorSelect = require("utils.get_cursor_selected_text")
 
@@ -42,10 +44,10 @@ end
 -- ⭐ 暴露全局变量，for wgesture call
 wgestures = {
   moveApp = function(direction)
-    deferOutOfIpc(require("utils.window_control").move_focused_window_with_direction, direction)
+    deferOutOfIpc(window_control.move_focused_window_with_direction, direction)
   end,
   sendToChatbox = function(sessionName)
-    deferOutOfIpc(require("utils.window_control").copyToChatbox, sessionName)
+    deferOutOfIpc(window_control.copyToChatbox, sessionName)
   end,
   -- 选中文字 → 按模式分派（打开 case / phonetool / ticket / 时间戳转换 …）
   clipboardAction = function()
@@ -55,9 +57,15 @@ wgestures = {
 
 btt = {
   moveSpaceAndApp = function(direction)
-    deferOutOfIpc(require("utils.window_control").swap_space_and_app, direction)
+    deferOutOfIpc(window_control.swap_space_and_app, direction)
   end,
   changeCurrentSpace = function(direction, method)
-    deferOutOfIpc(require("utils.window_control").switch_current_space, direction, method)
+    deferOutOfIpc(window_control.switch_current_space, direction, method)
+  end,
+}
+
+obsidian = {
+  resizeWindow = function(appName, position)
+    deferOutOfIpc(window_control.setAppLayoutPartialUnit, appName, position)
   end,
 }
