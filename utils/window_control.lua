@@ -406,6 +406,7 @@ local function getFocusedWindow()
     return {
         id      = id,
         app     = app and app:name(),
+        title   = win:title(),
         display = displayIndex,
         space   = spaceIndex,
     }
@@ -1056,6 +1057,8 @@ end
 --- 把当前聚焦窗口移到同屏左边 / 右边的 space（焦点留在原地）
 -- 到边缘时在本屏内循环：第 1 格往左 → 最后 1 格，最后 1 格往右 → 第 1 格。
 -- 绕圈的那一下会弹 alert —— 焦点留在原地，窗口"凭空"跑到另一头很容易让人懵。
+-- ⚠️ yabai 挪失败就直接报错，【不】重启 yabai：有的窗口天生挪不动（比如 Hammerspoon 自己的 console），
+--    重启也没用，白白卡 1~2 秒。
 -- @param direction string  "left" 或 "right"
 -- @return boolean  是否成功
 -- @return string?  失败原因
@@ -1086,45 +1089,24 @@ function M.move_focused_window_with_direction(direction)
     local targetPos = (currentPos - 1 + step) % #spaces + 1
     local target    = spaces[targetPos]
 
-    -- 这一步是不是绕了一圈（从一头跳到另一头）
-    local wrapped = (step > 0 and currentPos == #spaces)
-                 or (step < 0 and currentPos == 1)
-
-    -- 挪成功后的日志 + 绕圈提示（同步成功和重试成功共用）
-    local function reportMoved()
-        print(string.format("[window_control] ✅ '%s' 已从 space %d 移到 space %d（屏幕 %d，方向 %s）",
-            win.app or "?", win.space, target.index, win.display, direction))
-
-        if wrapped then
-            local msg
-            if step > 0 then
-                msg = string.format("🔄 已到最右一格，绕回第 1 格（space %d → %d）", win.space, target.index)
-            else
-                msg = string.format("🔄 已到最左一格，绕到最后 1 格（space %d → %d）", win.space, target.index)
-            end
-            hs.alert.show(msg)
-            print("[window_control] " .. msg)
-        end
-    end
-
     local ok, cmdErr = yabai.command("window", win.id, "--space", target.index)
     if not ok then
-        -- 失败了才去查原因（成功路径不多起一个 yabai 子进程）
-        if not isUnmovableFailure(win.id, cmdErr) then return fail(cmdErr) end
-
-        -- 重启 yabai 后只重试这一条命令：重启要 1~2 秒，这期间焦点可能已经换了窗口，
-        -- 重新取「当前聚焦窗口」会挪错。window id / space index 重启前后不变。
-        local appName = win.app or "?"
-        restartYabaiThenRetry(appName, function()
-            local retryOk = yabai.command("window", win.id, "--space", target.index)
-            if not retryOk then return fail(restartAppHint(appName)) end
-            reportMoved()
-            return true
-        end)
-        return true
+        -- 标题可能是空串（无标题窗口），那就只报 App 名
+        local name = (win.title and win.title ~= "") and string.format("「%s」", win.title) or ""
+        return fail(string.format("'%s' 的窗口%s挪不动：%s", win.app or "?", name, cmdErr or "?"))
     end
 
-    reportMoved()
+    print(string.format("[window_control] ✅ '%s' 已从 space %d 移到 space %d（屏幕 %d，方向 %s）",
+        win.app or "?", win.space, target.index, win.display, direction))
+
+    -- 取模后的位置 ≠ 直接加步长 = 从一头绕到了另一头
+    if targetPos ~= currentPos + step then
+        local msg = string.format("🔄 已到%s（space %d → %d）",
+            step > 0 and "最右一格，绕回第 1 格" or "最左一格，绕到最后 1 格",
+            win.space, target.index)
+        hs.alert.show(msg)
+        print("[window_control] " .. msg)
+    end
     return true
 end
 

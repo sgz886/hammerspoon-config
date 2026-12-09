@@ -41,7 +41,7 @@ local function deferOutOfIpc(fn, ...)
   end)
 end
 
--- ⭐ 暴露全局变量，for wgesture call
+-- ⭐ 暴露全局变量，for wgesture and obsidian(copyToChatbox)
 wgestures = {
   moveApp = function(direction)
     deferOutOfIpc(window_control.move_focused_window_with_direction, direction)
