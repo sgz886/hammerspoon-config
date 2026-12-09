@@ -21,6 +21,10 @@ local URL = {
   TICKET    = "https://t.corp.amazon.com/%s/communication",
   HARBINGER = "https://command-center.support.aws.a2z.com/harbinger-notices#/%s/details/overview",
   GOOGLE    = "https://www.google.com/search?q=%s",
+  FTOOL     = "https://fraudtools.prod.us-east-1.columbo.fraud.aws.dev/#/investigations/globalsearch/33d23537-ac95-4061-abf1-20c1c19842ca?awsAccountId=%s",
+  CATS      = "https://command-center.support.aws.a2z.com/troubleshooting#/dashboardv2/?toolName=AWSTBACATS&accountId=%s&displayName=CATS&react=1",
+  -- ⚠️ 字面的 % 要写成 %%（string.format），%28 %3D %29 = ( = )
+  ACCOUNT_CASES = "https://command-center.support.aws.a2z.com/case-console#/search?search=%%28account%%3D%s%%29",
   RAW       = "%s",   -- captures 本身就是完整 URL
 }
 
@@ -179,6 +183,16 @@ return {
       if isDigits(t, 15) and isPlausibleEpoch(tonumber(t:sub(1, 10))) then return t end
     end,
     action = openUrl(URL.CASE),
+  },
+  {
+    -- 12 位数字的 AWS 账号 ID（可以 0 开头）。例：123456789012、012345678901
+    name = "account_id",
+    match = function(t) if isDigits(t, 12) then return t end end,
+    action = choose({
+      {label = "ftool",        action = openUrl(URL.FTOOL)},
+      {label = "CATS",         action = openUrl(URL.CATS)},
+      {label = "account cases", action = openUrl(URL.ACCOUNT_CASES)},
+    }),
   },
   {
     -- 亚马逊邮箱，取 @ 前面的 alias。例：dvvp@amazon.com

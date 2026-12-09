@@ -15,6 +15,11 @@ local CASES = {
   {"178952091500411", "case_id"},
   {"999999999900000", "fallback"},          -- 前 10 位时间戳不合理
 
+  -- account_id：12 位数字，可以 0 开头
+  {"123456789012", "account_id"},
+  {"012345678901", "account_id", "012345678901"},
+  {"12345678901", "fallback"},              -- 11 位
+
   -- employee_email：captures 是 @ 前面的 alias
   {"dvvp@amazon.com", "employee_email", "dvvp"},
   {"Dvvp@amazon.com", "fallback"},          -- alias 只认小写
