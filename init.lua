@@ -2,13 +2,6 @@ hs.window.animationDuration = 0
 -- 加载各个模块
 require("hs.ipc")    -- 防止 error: can't access Hammerspoon message port Hammerspoon
 
--- ⭐ Hammerspoon 一启动就重启一次 yabai：开机时比 yabai 先启动的 App（登录项），yabai 拿不到
---    它们窗口的控制权，挪窗口会报 "could not locate the window to act on!"；重启 yabai 能重新抓一遍。
---    （hs.reload() 也会走到这里，所以每次 reload 也会重启 yabai，1~2 秒）
-require("utils.yabai").restartService(function(ok, err)
-  if not ok then hs.alert.show("⚠️ yabai 重启失败：" .. tostring(err)) end
-end)
-
 require("modules.sleep_mute")
 test = require("modules.test")
 require("modules.unlock_watcher").start()
