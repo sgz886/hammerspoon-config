@@ -46,6 +46,9 @@ wgestures = {
   moveApp = function(direction)
     deferOutOfIpc(window_control.move_focused_window_with_direction, direction)
   end,
+  moveAppToDisplay = function(direction)
+    deferOutOfIpc(window_control.move_focused_window_to_display, direction)
+  end,
   sendToChatbox = function(sessionName)
     deferOutOfIpc(window_control.copyToChatbox, sessionName)
   end,

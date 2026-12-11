@@ -4,6 +4,7 @@
 --   · move_focused_window_with_direction(direction)          把当前聚焦窗口移到同屏左边 / 右边的 space，焦点留在原地
 --   · switch_current_space(direction, method?, onDone?) 把焦点切到【鼠标所在那块屏】左边 / 右边那一格 space（自带边缘判断 + 复查补发）
 --   · swap_space_and_app(direction)           把当前 space 跟同屏左边 / 右边那一格【整批互换窗口】，焦点跟着自己的窗口走
+--   · move_focused_window_to_display(direction) 把当前聚焦窗口移到另一块屏幕（仿 Rectangle 的 Next / Previous Display）
 --   · app_is_ready(appName)                   App 是否已在前台且有窗口，供调用方自己判断
 -- 其余（focusAppToCurrentSpace 等）都是文件内私有，故意不暴露 —— 绕过 focus_app
 -- 就没有连按保护和就绪等待了。
@@ -12,7 +13,9 @@
 --   ⭐ 移动交给 yabai，不模拟鼠标 / 键盘，所以快，也不会被 Mission Control 动画卡住
 --      （yabai v7 起不需要 scripting addition，SIP 开着也能用）
 --   ⚠️ 窗口永远不跨显示器 —— 只在它自己所在那块屏幕的 space 里挪
---   · 移动本身全同步；只有 focus_app 的就绪等待会起 timer（轮询 + 沉降各一个）
+--      （唯一例外：move_focused_window_to_display，它本来就是用来跨屏的）
+--   · 移动本身全同步；只有 focus_app 的就绪等待会起 timer（轮询 + 沉降各一个），
+--     以及 move_focused_window_to_display 等 macOS 归 space 的那一个
 --
 -- 测试:
 --   hs -c 'require("utils.window_control").focus_app("Obsidian")'
@@ -1567,6 +1570,122 @@ function M.copyToChatbox(sessionName)
     {0,   function() hs.eventtap.keyStroke({"cmd"}, "c") end},
     {0.1, function() M.focusChatboxThenExecute(sessionName, M.pasteClipboardToChatbox) end},
   })
+end
+
+-- ============================================
+-- move_focused_window_to_display: 把当前聚焦窗口移到另一块屏幕（仿 Rectangle 的 Next / Previous Display）
+--
+-- 三步：
+--   1. 临时浮动 —— 不然 yabai 会把「被外部改了坐标」的受管窗口拉回原位（yabai v7 #2117）
+--   2. 只改坐标（--move abs:X:Y，走 AX，和 Rectangle 一样），放到目标屏幕中央，【不改大小】
+--      → 落到哪个 space 交给 macOS 决定：App 在 Dock 里 Assign To 过某个 Desktop 的，
+--        会回到那个 Desktop（实测 iTerm2 → Desktop 5）；没绑定的进目标屏幕当前可见的 space
+--   3. 等 DISPLAY_MOVE_SETTLE 秒让 macOS 把窗口归进新 space，再解除临时浮动
+--      → 目标 space 是 bsp 的话，yabai 会把它放进那里的平铺
+--
+-- ⭐ 为什么不用 `yabai -m window --display`：它直接指定「目标屏幕当前可见的 space」，
+--    不理会 macOS 的 Desktop 绑定（见 yabai src/message.c COMMAND_WINDOW_DISPLAY）
+-- ⭐ 原本就是浮动的窗口（toggle float / manage=off）不碰浮动状态，只挪坐标
+-- ⭐ 窗口比目标屏幕大时（BenQ → 内建屏），宽高各自缩到不超过屏幕；放得下就不动大小
+-- ⭐ 不聚焦被移走的窗口：它落在目标屏幕不可见的 Desktop 时，聚焦会把那块屏幕切过去
+-- ⚠ 异步：返回值只代表「有没有发起」；解除浮动在 timer 里做
+--
+-- @param direction string  "left" = 上一块屏幕，"right" = 下一块；到头绕回（两块屏时两者等价）
+-- @return boolean  是否发起成功
+-- @return string?  失败原因
+-- 测试:
+--   hs -c 'require("utils.window_control").move_focused_window_to_display("right")'
+-- ============================================
+-- 等 macOS 把窗口归进新 space 的时间（秒）。太短的话解除浮动时 yabai 还以为窗口在原 space，
+-- 会把它塞回原来的 bsp
+local DISPLAY_MOVE_SETTLE = 0.3
+-- ⚠ timer 存在 module 级表里防 GC；busy 防连按（上一次的解除浮动还没做完就再来一次）
+local displayMove = { busy = false, timer = nil }
+
+local function moveToDisplay(direction)
+    local step = DIRECTIONS[direction]
+    if not step then
+        return fail(string.format("方向只能是 left 或 right，收到 '%s'", tostring(direction)))
+    end
+
+    local focused, focusErr = getFocusedWindow()
+    if not focused then return fail(focusErr) end
+    local info, infoErr = getWindowInfo(focused.id)
+    if not info then return fail(infoErr) end
+
+    local displays, displaysErr = yabai.query("--displays")
+    if not displays then return fail("查不到屏幕列表：" .. tostring(displaysErr)) end
+    if #displays < 2 then return fail("只有 1 块屏幕，无处可去") end
+    table.sort(displays, function(a, b) return a.index < b.index end)
+
+    local curPos
+    for i, d in ipairs(displays) do
+        if d.index == info.display then curPos = i end
+    end
+    if not curPos then
+        return fail(string.format("窗口所在的屏幕 %s 不在屏幕列表里", tostring(info.display)))
+    end
+    local target = displays[(curPos - 1 + step) % #displays + 1]
+
+    -- 目标坐标：不改大小，居中；窗口比屏幕大的那一维贴左 / 贴上，并在下面缩到屏幕大小
+    local tf, wf = target.frame, info.frame
+    local tw, th = math.floor(tf.w), math.floor(tf.h)
+    local ww, wh = math.floor(wf.w), math.floor(wf.h)
+    local w, h = math.min(ww, tw), math.min(wh, th)
+    local x = math.floor(tf.x) + math.floor((tw - w) / 2)
+    local y = math.floor(tf.y) + math.floor((th - h) / 2)
+
+    local id, appName = info.id, info.app or focused.app or "?"
+    local wasFloating = info["is-floating"] == true
+    local function restoreFloat()
+        if wasFloating then return end
+        local ok, err = yabai.command("window", id, "--toggle", "float")
+        if not ok then fail(string.format("'%s' 解除临时浮动失败：%s", appName, tostring(err))) end
+    end
+
+    -- 1. 临时浮动
+    if not wasFloating then
+        local ok, err = yabai.command("window", id, "--toggle", "float")
+        if not ok then return fail(string.format("'%s' 设为临时浮动失败：%s", appName, tostring(err))) end
+    end
+
+    -- 2. 只改坐标；放不下才缩小（先挪过去再缩，缩的时候 macOS 不会按旧屏幕去夹尺寸）
+    local ok, moveErr = yabai.command("window", id, "--move", string.format("abs:%d:%d", x, y))
+    if not ok then
+        restoreFloat()
+        return fail(string.format("'%s' 挪不到屏幕 %d：%s", appName, target.index, tostring(moveErr)))
+    end
+    if w < ww or h < wh then
+        yabai.command("window", id, "--resize", string.format("abs:%d:%d", w, h))
+    end
+
+    -- 3. 等 macOS 归 space，再解除临时浮动
+    displayMove.timer = hs.timer.doAfter(DISPLAY_MOVE_SETTLE, function()
+        displayMove.timer = nil
+        displayMove.busy = false   -- 先放锁：下面哪步意外抛错也不会把之后的调用全挡死
+        restoreFloat()
+        -- ⭐ 故意不 --focus 窗口：它可能落在目标屏幕不可见的 Desktop（App 绑定），
+        --    聚焦会把那块屏幕切到那个 Desktop，用户不想要
+        local after = getWindowInfo(id)
+        print(string.format("[window_control] ✅ '%s' 已从屏幕 %d / space %d 移到屏幕 %s / space %s",
+            appName, info.display, info.space,
+            after and tostring(after.display) or "?", after and tostring(after.space) or "?"))
+    end)
+    return true, nil, true   -- 第 3 个返回值 = 已交给 timer 收尾，busy 由 timer 放
+end
+
+function M.move_focused_window_to_display(direction)
+    -- ⭐ 连按保护放第一件事，丢弃时不 print / alert（理由同 swap_space_and_app）
+    if displayMove.busy then return true end
+    if blockedByYabaiRestart() then return true end
+    displayMove.busy = true
+    local okCall, ok, err, handedOff = pcall(moveToDisplay, direction)
+    if not okCall then
+        displayMove.busy = false
+        return fail("移动窗口到另一块屏幕时出错：" .. tostring(ok))
+    end
+    if not handedOff then displayMove.busy = false end
+    return ok, err
 end
 
 return M
