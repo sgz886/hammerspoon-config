@@ -1534,7 +1534,9 @@ end
 --
 -- 三步：
 --   1. 临时浮动 —— 不然 yabai 会把「被外部改了坐标」的受管窗口拉回原位（yabai v7 #2117）
---   2. 只改坐标（--move abs:X:Y，走 AX，和 Rectangle 一样），放到目标屏幕中央，【不改大小】
+--   2. 只改坐标（hs.window:setTopLeft，走 AX，和 Rectangle 一样），放到目标屏幕中央，【不改大小】
+--      ⚠ 不用 yabai --move：yabai 的 AX 引用可能是坏的（Zoom 会议窗口实测 title/frame 全空），
+--        --move 静默无效还返回成功
 --      → 落到哪个 space 交给 macOS 决定：App 在 Dock 里 Assign To 过某个 Desktop 的，
 --        会回到那个 Desktop（实测 iTerm2 → Desktop 5）；没绑定的进目标屏幕当前可见的 space
 --   3. 等 DISPLAY_MOVE_SETTLE 秒让 macOS 把窗口归进新 space，再解除临时浮动
@@ -1584,8 +1586,14 @@ local function moveToDisplay(direction)
     end
     local target = displays[(curPos - 1 + step) % #displays + 1]
 
+    -- ⭐ 挪坐标 / 读尺寸都走 hs.window（Hammerspoon 自己的 AX），不用 yabai 的 frame / --move：
+    --    实测 Zoom 会议窗口在 yabai 里 title=""、frame=0x0（yabai 手里的 AX 引用是坏的），
+    --    `--move` 打上去什么都不做却返回成功；hs.window 那边读写都正常
+    local win = hs.window.get(info.id)
+    if not win then return fail(string.format("Hammerspoon 拿不到窗口 %d", info.id)) end
+
     -- 目标坐标：不改大小，居中；窗口比屏幕大的那一维贴左 / 贴上，并在下面缩到屏幕大小
-    local tf, wf = target.frame, info.frame
+    local tf, wf = target.frame, win:frame()
     local tw, th = math.floor(tf.w), math.floor(tf.h)
     local ww, wh = math.floor(wf.w), math.floor(wf.h)
     local w, h = math.min(ww, tw), math.min(wh, th)
@@ -1607,13 +1615,21 @@ local function moveToDisplay(direction)
     end
 
     -- 2. 只改坐标；放不下才缩小（先挪过去再缩，缩的时候 macOS 不会按旧屏幕去夹尺寸）
-    local ok, moveErr = yabai.command("window", id, "--move", string.format("abs:%d:%d", x, y))
-    if not ok then
-        restoreFloat()
-        return fail(string.format("'%s' 挪不到屏幕 %d：%s", appName, target.index, tostring(moveErr)))
-    end
+    -- ⚠ App 开着 AXEnhancedUserInterface 时，macOS 会给 AX 改坐标加动画（实测 Zoom / iTerm2 / Chrome 等全开着）。
+    --    Rectangle / yabai 都是挪之前临时关掉、挪完再恢复，这里照做
+    local appAx = win:application() and hs.axuielement.applicationElement(win:application())
+    local enhancedUI = appAx and appAx:attributeValue("AXEnhancedUserInterface") == true
+    if enhancedUI then appAx:setAttributeValue("AXEnhancedUserInterface", false) end
+    win:setTopLeft({ x = x, y = y })
     if w < ww or h < wh then
-        yabai.command("window", id, "--resize", string.format("abs:%d:%d", w, h))
+        win:setSize({ w = w, h = h })
+    end
+    if enhancedUI then appAx:setAttributeValue("AXEnhancedUserInterface", true) end
+    -- 挪完核对左上角是否真落进目标屏幕：App 不接受坐标时 AX 也不报错，不核对就会假报成功
+    local nf = win:frame()
+    if not (nf.x >= tf.x and nf.x < tf.x + tf.w and nf.y >= tf.y and nf.y < tf.y + tf.h) then
+        restoreFloat()
+        return fail(string.format("'%s' 挪不到屏幕 %d（窗口仍在 %d,%d）", appName, target.index, nf.x, nf.y))
     end
 
     -- 3. 等 macOS 归 space，再解除临时浮动
@@ -1624,6 +1640,10 @@ local function moveToDisplay(direction)
         -- ⭐ 故意不 --focus 窗口：它可能落在目标屏幕不可见的 Desktop（App 绑定），
         --    聚焦会把那块屏幕切到那个 Desktop，用户不想要
         local after = getWindowInfo(id)
+        if after and after.display == info.display then
+            fail(string.format("'%s' 没挪走，还在屏幕 %d / space %s", appName, info.display, tostring(after.space)))
+            return
+        end
         print(string.format("[window_control] ✅ '%s' 已从屏幕 %d / space %d 移到屏幕 %s / space %s",
             appName, info.display, info.space,
             after and tostring(after.display) or "?", after and tostring(after.space) or "?"))
