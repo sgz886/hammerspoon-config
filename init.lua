@@ -50,6 +50,9 @@ wgestures = {
   clipboardAction = function()
     deferOutOfIpc(require("modules.clipboard_action").run)
   end,
+  yabaiPanel = function()
+    deferOutOfIpc(require("modules.yabai_panel").show)
+  end,
 }
 
 btt = {

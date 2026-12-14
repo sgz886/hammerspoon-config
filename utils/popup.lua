@@ -115,8 +115,10 @@ local SHELL = [[
       grid.style.gridTemplateColumns = 'repeat(' + (spec.columns || 3) + ', ' + (spec.cellSize || 64) + 'px)';
       options.forEach((o, i) => {
         const span = o.colSpan || 1;
-        const b = el('button', 'cell' + (span > 1 ? ' wide' : ''));
-        b.style.height = span > 1 ? '' : (spec.cellSize || 64) + 'px';
+        // 默认跨列的是长条（矮、横排），不跨列的是方块；o.wide 可以显式指定
+        const wide = (o.wide !== undefined && o.wide !== null) ? o.wide : span > 1;
+        const b = el('button', 'cell' + (wide ? ' wide' : ''));
+        b.style.height = wide ? '' : (spec.cellHeight || spec.cellSize || 64) + 'px';
         b.id = 'opt' + i;
         if (o.row) b.style.gridRow = String(o.row);
         if (o.col) b.style.gridColumn = o.col + ' / span ' + span;
@@ -317,7 +319,9 @@ end
 --                       key（JS 的 KeyboardEvent.key，如 "w" / "ArrowUp" / "Enter"；单个字母不分大小写）
 --   layout     string?  "list"（默认，竖排长条）/ "grid"（方块网格）
 --   columns    number?  网格列数，默认 3
---   cellSize   number?  网格方块边长（px），默认 64
+--   cellSize   number?  网格每一列的宽度（px），默认 64
+--   cellHeight number?  方块的高度，默认等于 cellSize（列切得更细、方块跨多列时要单独给）
+--   （选项上的 wide = true/false 可覆盖「跨列 = 长条」的默认判断）
 --   width      number?  窗口宽度；列表默认 460，网格默认按内容自动算
 --   hideClose  boolean? 不显示底部「关闭」按钮（Esc 照样能关）
 --   cornerClose boolean? 在右上角放一个小 ✕ 关闭按钮
@@ -336,7 +340,7 @@ function M.show(spec)
   for i, opt in ipairs(options) do
     items[i] = {
       label = tostring(opt.label), hint = opt.hint, key = opt.key,
-      row = opt.row, col = opt.col, colSpan = opt.colSpan,
+      row = opt.row, col = opt.col, colSpan = opt.colSpan, wide = opt.wide,
     }
   end
 
@@ -351,6 +355,7 @@ function M.show(spec)
     layout = spec.layout or "list",
     columns = spec.columns,
     cellSize = spec.cellSize,
+    cellHeight = spec.cellHeight,
     hideClose = spec.hideClose or false,
     cornerClose = spec.cornerClose or false,
     closeLabel = spec.closeLabel or "关闭",

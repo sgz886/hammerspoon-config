@@ -1,12 +1,12 @@
 -- modules/yabai_panel.lua
--- Yabai 控制面板：方向键排布的 4 个方块 + 下面一个长条按钮
+-- Yabai 控制面板：方向键排布的 4 个方块 + 下面左右两个长条按钮
 --
 --        [ ↑ ]
 --   [ ← ][ ↓ ][ → ]
---   [   平衡布局   ]
+--   [ 浮动 ][ 分割 ]
 --
 -- 打开：hs -q -c 'yabaiPanel.show()'（或者在下面绑个热键）
--- 键盘：W A S D（上左下右）/ Enter 直接触发对应按钮，Esc 或标题栏红色按钮关闭
+-- 键盘：W A S D（上左下右）/ Z（toggle float）/ X（toggle split）直接触发对应按钮，Esc 或标题栏红色按钮关闭
 -- ⭐ 按钮要换成别的 yabai 命令，只改 BUTTONS 里的 args 即可
 
 local popup = require("utils.popup")
@@ -15,12 +15,15 @@ local yabai = require("utils.yabai")
 local M = {}
 
 -- args 就是 `yabai -m` 后面的参数
+-- ⭐ 网格切成 6 列（每列 28px）：方向键各占 2 列（2×28 + 8 间距 = 64，跟原来一样大），
+--    底下两个长条各占 3 列，正好左右平分
 local BUTTONS = {
-  {label = "↑", hint = "上交换", row = 1, col = 2, key = "w",    args = {"window", "--swap", "north"}},
-  {label = "←", hint = "左交换", row = 2, col = 1, key = "a",  args = {"window", "--swap", "west"}},
-  {label = "↓", hint = "下交换", row = 2, col = 2, key = "s",  args = {"window", "--swap", "south"}},
-  {label = "→", hint = "右交换", row = 2, col = 3, key = "d", args = {"window", "--swap", "east"}},
-  {label = "⚖ 平衡布局", row = 3, col = 1, colSpan = 3, key = "Enter", args = {"space", "--balance"}},
+  {label = "↑", hint = "上交换", row = 1, col = 3, colSpan = 2, wide = false, key = "w", args = {"window", "--swap", "north"}},
+  {label = "←", hint = "左交换", row = 2, col = 1, colSpan = 2, wide = false, key = "a", args = {"window", "--swap", "west"}},
+  {label = "↓", hint = "下交换", row = 2, col = 3, colSpan = 2, wide = false, key = "s", args = {"window", "--swap", "south"}},
+  {label = "→", hint = "右交换", row = 2, col = 5, colSpan = 2, wide = false, key = "d", args = {"window", "--swap", "east"}},
+  {label = "◳ 浮动", row = 3, col = 1, colSpan = 3, key = "z", args = {"window", "--toggle", "float"}},
+  {label = "⇋ 分割", row = 3, col = 4, colSpan = 3, key = "x", args = {"window", "--toggle", "split"}},
 }
 
 local function runYabai(btn)
@@ -39,7 +42,7 @@ function M.show()
   local options = {}
   for i, b in ipairs(BUTTONS) do
     options[i] = {
-      label = b.label, hint = b.hint, row = b.row, col = b.col, colSpan = b.colSpan, key = b.key,
+      label = b.label, hint = b.hint, row = b.row, col = b.col, colSpan = b.colSpan, wide = b.wide, key = b.key,
       onSelect = function()
         -- popup 选中选项时不还焦点（交给选项自己），这里要先还给原 App，yabai 才能对它的窗口操作
         if prevApp then prevApp:activate() end
@@ -51,8 +54,9 @@ function M.show()
     title = "",          -- 不要正文大标题，更紧凑
     windowTitle = "Yabai Panel",   -- 只显示在标题栏
     layout = "grid",
-    columns = 3,
-    cellSize = 64,       -- 窗口宽度按内容自动算
+    columns = 6,
+    cellSize = 28,       -- 每列宽度；窗口宽度按内容自动算
+    cellHeight = 64,     -- 方向键方块的高度
     hideClose = true,    -- 不要底部的大「关闭」按钮
     atMouse = true,      -- 弹在鼠标位置
     options = options,
