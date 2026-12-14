@@ -9,6 +9,7 @@ require("modules.assign_shortcut_to_function")
 window_control= require("utils.window_control")
 
 cursorSelect = require("utils.get_cursor_selected_text")
+yabaiPanel = require("modules.yabai_panel")   -- Yabai 方向键面板：hs -q -c 'yabaiPanel.show()'
 
 -- 提前建好弹窗用的 webview，第一次弹窗就不用现场起网页进程（见 utils/popup.lua 文件头）
 require("utils.popup").warmup()
