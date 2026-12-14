@@ -76,6 +76,7 @@ local SHELL = [[
   .cell:hover { background: #3478f633; border-color: #3478f6aa; }
   .cell:active, .cell.flash { background: #3478f666; transform: scale(.96); }
   .cell .hint { font-size: 11px; color: #888; }
+  .cell .icon { display: inline-block; }   /* inline-block 才能 transform 旋转 */
   .cell .kbd { position: absolute; top: 4px; right: 6px; font-size: 10px; color: #8888; }
   /* 右上角的小关闭按钮（fixed 贴着视口，不受 #root inline-block 宽度影响） */
   .xclose { position: fixed; top: 6px; right: 6px; width: 18px; height: 18px; padding: 0;
@@ -122,6 +123,12 @@ local SHELL = [[
         b.id = 'opt' + i;
         if (o.row) b.style.gridRow = String(o.row);
         if (o.col) b.style.gridColumn = o.col + ' / span ' + span;
+        if (o.icon) {
+          // 单独的图标：可以旋转（比如把 ⇋ 转成斜向）
+          const ic = el('span', 'icon', o.icon);
+          if (o.iconRotate) ic.style.transform = 'rotate(' + o.iconRotate + 'deg)';
+          b.appendChild(ic);
+        }
         b.appendChild(el('span', 'label', o.label));
         if (o.hint) b.appendChild(el('span', 'hint', o.hint));
         if (o.key) {
@@ -322,6 +329,7 @@ end
 --   cellSize   number?  网格每一列的宽度（px），默认 64
 --   cellHeight number?  方块的高度，默认等于 cellSize（列切得更细、方块跨多列时要单独给）
 --   （选项上的 wide = true/false 可覆盖「跨列 = 长条」的默认判断）
+--   （选项上的 icon = 图标字符、iconRotate = 旋转角度（度，负数逆时针）：图标放在 label 前面，可单独旋转）
 --   width      number?  窗口宽度；列表默认 460，网格默认按内容自动算
 --   hideClose  boolean? 不显示底部「关闭」按钮（Esc 照样能关）
 --   cornerClose boolean? 在右上角放一个小 ✕ 关闭按钮
@@ -341,6 +349,7 @@ function M.show(spec)
     items[i] = {
       label = tostring(opt.label), hint = opt.hint, key = opt.key,
       row = opt.row, col = opt.col, colSpan = opt.colSpan, wide = opt.wide,
+      icon = opt.icon, iconRotate = opt.iconRotate,
     }
   end
 
