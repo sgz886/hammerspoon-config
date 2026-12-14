@@ -55,7 +55,12 @@ local function choose(options)
     for i, opt in ipairs(options) do
       items[i] = {label = opt.label, onSelect = function() opt.action(text, captures) end}
     end
-    popup.choose(valueOf(text, captures), items)
+    popup.show({
+      title = valueOf(text, captures), options = items,
+      hideClose = true,   -- 不要右下角的「关闭」按钮（Esc / 标题栏红色按钮关）
+      fitWidth = true,    -- 跟最宽的选项一样宽
+      atMouse = true,     -- 弹在鼠标位置
+    })
   end
 end
 
@@ -71,12 +76,15 @@ local function openDefault()
   end
 end
 
--- 弹窗只显示一段信息 + 关闭按钮
+-- 弹窗只显示一段信息（Esc / Enter / 标题栏红色按钮关闭）
 -- @param title  string
 -- @param render function(text, captures) -> string  要显示的内容
 local function showMessage(title, render)
   return function(text, captures)
-    popup.message(title, render(text, captures))
+    popup.show({
+      title = title, body = render(text, captures),
+      hideClose = true, fitWidth = true, atMouse = true,
+    })
   end
 end
 

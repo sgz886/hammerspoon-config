@@ -67,6 +67,8 @@ local SHELL = [[
   /* 网格布局：方块按钮 */
   /* ⭐ 格子用固定尺寸，不跟视口宽度走：webview 复用时视口还是上一次的宽度，量出来的尺寸会错 */
   #root.fit { display: inline-block; padding-top: 4px; }   /* 网格上方别留太多空 */
+  /* 列表布局的「按内容定宽」：整体跟最宽的那项一样宽，选项按钮都撑满这个宽度；太长的标题在 max-width 处换行 */
+  #root.fitlist { display: inline-block; min-width: 160px; max-width: 460px; box-sizing: border-box; }
   .grid { display: grid; gap: 8px; margin: 0 0 2px; }
   .cell { position: relative; width: 100%; height: 64px; border-radius: 12px; border: 1px solid #8884;
           background: #8881; display: flex; flex-direction: column; align-items: center;
@@ -106,7 +108,11 @@ local SHELL = [[
     cur = { seq: spec.seq, optionCount: options.length, keyMap: {} };
     const root = document.getElementById('root');
     root.replaceChildren();
-    root.className = spec.layout === 'grid' ? 'fit' : '';
+    const fit = spec.layout === 'grid' || !!spec.fitWidth;
+    root.className = spec.layout === 'grid' ? 'fit' : (fit ? 'fitlist' : '');
+    // ⚠️ 按内容定宽时先把 body 撑得很宽再量：webview 是复用的，视口还是上一个弹窗的宽度，
+    //    inline-block 的宽度会被它卡住（比如上一个是很窄的 yabai 面板），量出来就偏窄
+    document.body.style.width = fit ? '2000px' : '';
     if (spec.title) root.appendChild(el('h1', null, spec.title));
     if (spec.body) root.appendChild(el('div', 'body', spec.body));
     const pick = (i) => send({ action: 'select', seq: cur.seq, index: i + 1 });
@@ -165,9 +171,9 @@ local SHELL = [[
     }
     // ⚠️ 别用 requestAnimationFrame 等排版：窗口隐藏时它不触发（实测要等 show 之后才跑），
     //    而我们正是要先量好高度再 show。读 offsetHeight 会同步强制排版，隐藏时也准
-    // grid 布局 root 是 inline-block，offsetWidth 就是内容宽度，Lua 按它定窗口宽
+    // 按内容定宽时 root 是 inline-block，offsetWidth 就是内容宽度，Lua 按它定窗口宽
     send({ action: 'rendered', seq: cur.seq, height: root.offsetHeight,
-           width: spec.layout === 'grid' ? root.offsetWidth : null });
+           width: fit ? root.offsetWidth : null });
   }
 
   document.addEventListener('keydown', (e) => {
@@ -333,6 +339,7 @@ end
 --   width      number?  窗口宽度；列表默认 460，网格默认按内容自动算
 --   hideClose  boolean? 不显示底部「关闭」按钮（Esc 照样能关）
 --   cornerClose boolean? 在右上角放一个小 ✕ 关闭按钮
+--   fitWidth   boolean? 列表布局也按内容定宽（跟最宽的一项一样宽，最宽 460）；网格布局本来就是
 --   atMouse    boolean? true = 弹在鼠标位置（窗口中心对准鼠标）；默认弹在鼠标所在屏的中间
 --   closeLabel string?  关闭按钮文字，默认 "关闭"
 -- ============================================
@@ -367,6 +374,7 @@ function M.show(spec)
     cellHeight = spec.cellHeight,
     hideClose = spec.hideClose or false,
     cornerClose = spec.cornerClose or false,
+    fitWidth = spec.fitWidth or false,
     closeLabel = spec.closeLabel or "关闭",
   }
 
