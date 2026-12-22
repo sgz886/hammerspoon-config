@@ -61,6 +61,99 @@ function M.openInNewChromeWindow(url)
   openViaOpenCommand(url)
 end
 
+-- AppleScript 字符串字面量转义
+local function asString(s)
+  return '"' .. s:gsub("\\", "\\\\"):gsub('"', '\\"') .. '"'
+end
+
+-- 当前焦点 space 上的一个 Chrome 窗口（不要求在最前面），没有返回 nil
+-- ⭐ orderedWindows 只含当前各屏 space 上、未最小化的窗口（前→后），再用 focusedSpace 的
+--    窗口 id 集合过滤掉其他屏的 space；有多个就取最靠前的那个
+local function chromeWindowOnFocusedSpace()
+  local app = hs.application.get(M.CHROME_APP)
+  if not app then return nil end
+  local onSpace = {}
+  for _, id in ipairs(hs.spaces.windowsForSpace(hs.spaces.focusedSpace()) or {}) do
+    onSpace[id] = true
+  end
+  for _, win in ipairs(hs.window.orderedWindows()) do
+    local winApp = win:application()
+    if winApp and winApp:pid() == app:pid() and win:isStandard() and onSpace[win:id()] then
+      return win
+    end
+  end
+end
+
+-- 在 Chrome「最前面的窗口」里新开 tab，返回 false = 失败（调用方回退新窗口）
+-- ⭐ 调用前要先把目标窗口切到最前（见 openInChrome），这样 window 1 就是它，不用再按标题 / 位置去认
+local function openInFrontWindowTab(url)
+  local ok, _, err = hs.osascript.applescript(string.format([[
+    with timeout of 3 seconds
+      tell application %s
+        tell window 1 to make new tab with properties {URL:%s}
+      end tell
+    end timeout
+  ]], asString(M.CHROME_APP), asString(url)))
+  if ok then return true end
+  -- 超时同 openViaAppleScript：Chrome 多半还会照做，不回退（避免多开）
+  if err and err.OSAScriptErrorNumberKey == -1712 then
+    print("[browser] ⚠️ AppleScript 超时，不回退新窗口（避免重复打开）")
+    return true
+  end
+  print(string.format("[browser] ⚠️ 在现有窗口开 tab 失败，改用新窗口: %s", hs.inspect(err)))
+  return false
+end
+
+local FOCUS_TIMEOUT = 1.0   -- 等目标窗口真正变成焦点窗口的最长时间（秒）；实测从别的 app 切过来要 ~200ms
+
+-- 等焦点的两个 timer，存起来防 GC（见 design.md「GC 陷阱」）
+local focusTimers = {}
+
+local function stopFocusTimers()
+  for k, t in pairs(focusTimers) do
+    t:stop()
+    focusTimers[k] = nil
+  end
+end
+
+-- ============================================
+-- openInChrome: 当前 space 有 Chrome 窗口就在它里面新开 tab，没有就新开窗口
+-- ⭐ 流程：选当前 space 最靠前的 Chrome 窗口 → focus 到最前 → 等它真成了焦点窗口 → 在 window 1 开 tab
+-- ⭐ 异步：focus 之后 Chrome 要过一会儿才把它排到 window 1，所以用 waitUntil 等，不固定延时
+-- ⚠️ 超时还没成焦点就回退新窗口 —— 宁可多开一个窗口，也不往别的 space 的窗口里塞 tab
+-- @param url string  完整 URL（调用方负责 encode）
+-- ============================================
+function M.openInChrome(url)
+  local win = chromeWindowOnFocusedSpace()
+  if not win then
+    M.openInNewChromeWindow(url)
+    return
+  end
+
+  print(string.format("[browser] 复用当前 space 的 Chrome 窗口，新 tab 打开: %s", url))
+  stopFocusTimers()   -- 上一次还在等的话直接作废，以这次为准
+  local targetId = win:id()
+  win:focus()
+
+  -- ⚠️ waitUntil 的谓词抛错 = 整个等待静默死掉，所以谓词 pcall + 另配兜底 timer
+  focusTimers.waitUntil = hs.timer.waitUntil(function()
+    local ok, focused = pcall(function()
+      local fw = hs.window.focusedWindow()
+      return fw ~= nil and fw:id() == targetId
+    end)
+    return ok and focused
+  end, function()
+    stopFocusTimers()
+    if not openInFrontWindowTab(url) then M.openInNewChromeWindow(url) end
+  end, 0.02)
+
+  focusTimers.guard = hs.timer.doAfter(FOCUS_TIMEOUT, function()
+    stopFocusTimers()
+    print("[browser] ⚠️ 等不到目标 Chrome 窗口成为焦点，改用新窗口")
+    M.openInNewChromeWindow(url)
+  end)
+end
+
 -- ============================================
 -- encode: URL query 编码（空格 → %20 等）
 -- ============================================

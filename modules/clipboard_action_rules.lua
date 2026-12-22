@@ -37,13 +37,13 @@ local function valueOf(text, captures)
   return type(captures) == "string" and captures or text
 end
 
--- 新开 Chrome 窗口打开 template
+-- 用 Chrome 打开 template：当前 space 有 Chrome 窗口就新开 tab，没有就新开窗口
 -- @param encode boolean?  true = 先 URL 编码（搜索词之类的自由文本要开）
 local function openUrl(template, encode)
   return function(text, captures)
     local v = valueOf(text, captures)
     if encode then v = browser.encode(v) end
-    browser.openInNewChromeWindow(string.format(template, v))
+    browser.openInChrome(string.format(template, v))
   end
 end
 
