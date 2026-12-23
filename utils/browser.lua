@@ -121,9 +121,11 @@ end
 -- ⭐ 流程：选当前 space 最靠前的 Chrome 窗口 → focus 到最前 → 等它真成了焦点窗口 → 在 window 1 开 tab
 -- ⭐ 异步：focus 之后 Chrome 要过一会儿才把它排到 window 1，所以用 waitUntil 等，不固定延时
 -- ⚠️ 超时还没成焦点就回退新窗口 —— 宁可多开一个窗口，也不往别的 space 的窗口里塞 tab
--- @param url string  完整 URL（调用方负责 encode）
+-- ⭐ 外部入口：wgestures.openInChrome(url)（init.lua）
+-- @param url string?  完整 URL（调用方负责 encode）；不传 = 开一个空白新 tab
 -- ============================================
 function M.openInChrome(url)
+  url = url or "chrome://newtab/"
   local win = chromeWindowOnFocusedSpace()
   if not win then
     M.openInNewChromeWindow(url)

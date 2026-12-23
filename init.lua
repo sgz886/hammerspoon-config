@@ -53,6 +53,11 @@ wgestures = {
   yabaiPanel = function()
     deferOutOfIpc(require("modules.yabai_panel").show)
   end,
+  -- 当前 space 有 Chrome 窗口就切过去、在它里面开新 tab，没有就新开 Chrome 窗口
+  -- 例：hs -q -c 'wgestures.openInChrome("https://www.google.com")'；不传 url = 空白新 tab
+  openInChrome = function(url)
+    deferOutOfIpc(require("utils.browser").openInChrome, url)
+  end,
 }
 
 btt = {
