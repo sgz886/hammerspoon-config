@@ -85,7 +85,7 @@ local function chromeWindowOnFocusedSpace()
 end
 
 -- 在 Chrome「最前面的窗口」里新开 tab，返回 false = 失败（调用方回退新窗口）
--- ⭐ 调用前要先把目标窗口切到最前（见 openInChrome），这样 window 1 就是它，不用再按标题 / 位置去认
+-- ⭐ 调用前要先把目标窗口切到最前（见 openInChromeOnSpace），这样 window 1 就是它，不用再按标题 / 位置去认
 local function openInFrontWindowTab(url)
   local ok, _, err = hs.osascript.applescript(string.format([[
     with timeout of 3 seconds
@@ -117,14 +117,14 @@ local function stopFocusTimers()
 end
 
 -- ============================================
--- openInChrome: 当前 space 有 Chrome 窗口就在它里面新开 tab，没有就新开窗口
+-- openInChromeOnSpace: 当前 space 有 Chrome 窗口就在它里面新开 tab，没有就新开窗口
 -- ⭐ 流程：选当前 space 最靠前的 Chrome 窗口 → focus 到最前 → 等它真成了焦点窗口 → 在 window 1 开 tab
 -- ⭐ 异步：focus 之后 Chrome 要过一会儿才把它排到 window 1，所以用 waitUntil 等，不固定延时
 -- ⚠️ 超时还没成焦点就回退新窗口 —— 宁可多开一个窗口，也不往别的 space 的窗口里塞 tab
--- ⭐ 外部入口：wgestures.openInChrome(url)（init.lua）
+-- ⭐ 外部入口：wgestures.openInChromeOnSpace(url)（init.lua）
 -- @param url string?  完整 URL（调用方负责 encode）；不传 = 开一个空白新 tab
 -- ============================================
-function M.openInChrome(url)
+function M.openInChromeOnSpace(url)
   url = url or "chrome://newtab/"
   local win = chromeWindowOnFocusedSpace()
   if not win then

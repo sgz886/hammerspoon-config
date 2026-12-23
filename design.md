@@ -33,7 +33,7 @@ Spoons/         空目录，本配置不使用任何 Spoon（无 hs.loadSpoon）
 | `window_control.lua` | 窗口 / space 编排中枢（见下面「window_control 的公开 API」） |
 | `common.lua` | `M.sequence(steps)`、`M.CHATBOX_APP` / `M.OBSIDIAN_APP`、`M.CHATBOX_SESSION` + `M.CHATBOX_SESSION_HOTKEY` |
 | `get_cursor_selected_text.lua` | `M.getSelectedText()`、`M.alertSelectedText()`、`M.test()`。走 Accessibility API（`hs.axuielement` → `AXFocusedUIElement` → `AXSelectedText`） |
-| `browser.lua` | `M.openInChrome(url)`（当前 space 有 Chrome 窗口就新开 tab，否则新窗口）、`M.openInNewChromeWindow(url)`、`M.encode(s)` |
+| `browser.lua` | `M.openInChromeOnSpace(url)`（当前 space 有 Chrome 窗口就新开 tab，否则新窗口）、`M.openInNewChromeWindow(url)`、`M.encode(s)` |
 | `popup.lua` | 可复用 hs.webview 小弹窗：`M.show{title, body?, options?, closeLabel?}`、`M.choose(title, {{label, onSelect}})`、`M.message(title, body)`、`M.close()`。键盘 1..9 选 / Esc 关，不阻塞主线程，同时只留一个 |
 | `mylog.lua` | `M.new(id, level)` → `.e/.w/.i/.d/.v` + printf 变体 `.ef/.wf/.f/.df/.vf`。自己写的 `hs.logger` 替代品，带毫秒时间戳 |
 

@@ -43,7 +43,7 @@ local function openUrl(template, encode)
   return function(text, captures)
     local v = valueOf(text, captures)
     if encode then v = browser.encode(v) end
-    browser.openInChrome(string.format(template, v))
+    browser.openInChromeOnSpace(string.format(template, v))
   end
 end
 
