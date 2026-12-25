@@ -197,7 +197,7 @@ return {
     name = "account_id",
     match = function(t) if isDigits(t, 12) then return t end end,
     action = choose({
-      {label = "ftool",        action = openUrl(URL.FTOOL)},
+      {label = "ftool( C-score )",        action = openUrl(URL.FTOOL)},
       {label = "CATS",         action = openUrl(URL.CATS)},
       {label = "account cases", action = openUrl(URL.ACCOUNT_CASES)},
     }),

@@ -1495,7 +1495,7 @@ function M.pasteClipboardToChatbox(sessionName)
   common.sequence({
     {0.2, function() hs.eventtap.keyStroke({"cmd"}, hotkey) end},
     {0.1, function() hs.eventtap.keyStroke({"cmd"}, "i") end},
-    {0.1, function() hs.eventtap.keyStroke({"cmd"}, "v") end},
+    {0.3, function() hs.eventtap.keyStroke({"cmd"}, "v") end},
     {0.2, function() hs.eventtap.keyStroke({"cmd"}, "return") end},
   })
 end
