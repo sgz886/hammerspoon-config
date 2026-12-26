@@ -17,9 +17,7 @@ Spoons/         空目录，本配置不使用任何 Spoon（无 hs.loadSpoon）
 | 文件 | 作用 |
 |---|---|
 | `assign_shortcut_to_function.lua` | **唯一的快捷键注册处**。文件作用域直接 `hs.hotkey.bind` |
-| `obsidian_chatbox_management.lua` | `⌃⌘Z`：按当前前台 App 三态切换，把 Obsidian + Chatbox 平铺到当前 Space |
 | `clipboard_action.lua` + `clipboard_action_rules.lua` | 选中文字 → ⌘C → trim → 按模式分派（case / phonetool / ticket / harbinger / 时间戳 / Google）。入口 `wgestures.clipboardAction()`。**加 / 改规则只改 `clipboard_action_rules.lua`**：有序规则表 `{name, match, action}`，第一条命中的执行，`action` 用文件顶部的工厂 `openUrl` / `choose` / `showMessage` 生成（`choose` 的选项本身也是动作，可组合） |
-| `kiro-cli_copy_and_send_to_chatbox_translate.lua` | `⌘⌥T`：在 Kiro CLI 里 copy，再丢给 Chatbox 的 translator |
 | `mwinit.lua` + `mwinit-auto.sh` + `mwinit_test.md` | 每天自动跑一次 Amazon SSO 登录（见下文） |
 | `unlock_watcher.lua` | `hs.caffeinate.watcher` 事件分发；mwinit 的唯一调用方 |
 | `sleep_mute.lua` | 息屏静音、解锁 3 秒后恢复原音量（带 5 次读回重试） |
@@ -31,8 +29,7 @@ Spoons/         空目录，本配置不使用任何 Spoon（无 hs.loadSpoon）
 |---|---|
 | `yabai.lua` | `M.query(...)`（跑 `yabai -m query …` 并解析 JSON）、`M.command(...)`、`M.isAvailable()`、`M.binary`。**全仓库唯一和 yabai 说话的地方**，薄封装，不含业务逻辑 |
 | `window_control.lua` | 窗口 / space 编排中枢（见下面「window_control 的公开 API」） |
-| `common.lua` | `M.sequence(steps)`、`M.CHATBOX_APP` / `M.OBSIDIAN_APP`、`M.CHATBOX_SESSION` + `M.CHATBOX_SESSION_INDEX`（session → 侧边栏序号） |
-| `get_cursor_selected_text.lua` | `M.getSelectedText()`、`M.alertSelectedText()`、`M.test()`。走 Accessibility API（`hs.axuielement` → `AXFocusedUIElement` → `AXSelectedText`） |
+| `common.lua` | `M.CHATBOX_APP` / `M.OBSIDIAN_APP`、`M.CHATBOX_SESSION` + `M.CHATBOX_SESSION_INDEX`（session → 侧边栏序号） |
 | `browser.lua` | `M.openInChromeOnSpace(url)`（当前 space 有 Chrome 窗口就新开 tab，否则新窗口）、`M.openInNewChromeWindow(url)`、`M.encode(s)` |
 | `popup.lua` | 可复用 hs.webview 小弹窗：`M.show{title, body?, options?, closeLabel?}`、`M.choose(title, {{label, onSelect}})`、`M.message(title, body)`、`M.close()`。键盘 1..9 选 / Esc 关，不阻塞主线程，同时只留一个 |
 | `mylog.lua` | `M.new(id, level)` → `.e/.w/.i/.d/.v` + printf 变体 `.ef/.wf/.f/.df/.vf`。自己写的 `hs.logger` 替代品，带毫秒时间戳 |
@@ -42,12 +39,11 @@ Spoons/         空目录，本配置不使用任何 Spoon（无 hs.loadSpoon）
 | 函数 | 作用 |
 |---|---|
 | `focus_app(appName, onReady?, timeout?, settle?)` | ⭐ 聚焦 App 的唯一入口（含连按保护 + 就绪等待 + 沉降期；`settle` 传 0 跳过新窗口沉降） |
-| `toggleApp(appName)` / `toggleAppByBundleID(id)` | 已在最前就隐藏，否则聚焦 |
-| `setAppLayout(appName, unitRect)` / `setAppLayoutPartialUnit(appName, unit)` | 按屏幕比例摆窗口；后者只改传了的那几项 |
+| `toggleApp(appName)` | 已在最前就隐藏，否则聚焦 |
 | `move_focused_window_with_direction(direction)` | 把当前聚焦窗口挪到同屏左 / 右那一格 space，焦点留在原地。**到边缘会在本屏内绕圈** |
 | `switch_current_space(direction, method?, onDone?)` | 把焦点切到【鼠标所在那块屏】左 / 右那一格。自带边缘判断（**不绕圈**）+ 切没切成的复查补发 + 连按保护。`method` = `"shortcut"`（默认）/ `"yabai"`。**异步**：返回值只表示「发起了」，结果看 `onDone(landed)`（**任何路径都保证被调用一次**，包括被连按保护拦掉时的 `onDone(false)`）|
 | `swap_space_and_app(direction)` | 把当前 space 跟同屏左 / 右那一格【整批互换窗口】，焦点跟着自己的窗口走 |
-| `copyToChatbox(sessionName)` / `focusChatboxThenExecute(...)` / `pasteClipboardToChatbox(...)` | 复制选中（等剪贴板 changeCount 变化）→ 切 Chatbox 到前台 → **全程走 AX**：等输入框 / 发送按钮出现 → AXPress 切 session（已是目标就跳过）→ 输入框 AXValue 换成剪贴板 → AXPress「发送」。不发按键、不用固定延时；AX 标识见 `CHATBOX_AX` |
+| `copyToChatbox(sessionName)` / `pasteClipboardToChatbox(sessionName)` | 复制选中（等剪贴板 changeCount 变化）→ 切 Chatbox 到前台 → **全程走 AX**：等输入框 / 发送按钮出现 → AXPress 切 session（已是目标就跳过）→ 输入框 AXValue 换成剪贴板 → AXPress「发送」。不发按键、不用固定延时；AX 标识见 `CHATBOX_AX` |
 | `app_is_ready(appName)` | App 是否已在前台且有窗口。⚠️ 它是个**全局函数**（`window_control.lua:725` 写成了 `function app_is_ready(...)` 而不是 `function M.app_is_ready(...)`），所以要 `app_is_ready("X")` 这么调，不是 `window_control.app_is_ready("X")` |
 
 ## 代码约定
@@ -60,26 +56,15 @@ Spoons/         空目录，本配置不使用任何 Spoon（无 hs.loadSpoon）
 - require 即自启：`sleep_mute`（`:87-88` 文件作用域启动 watcher）、`assign_shortcut_to_function`（文件作用域 bind）
 - 显式启动：`require("modules.unlock_watcher").start()`
 
-**`init.lua` 里的全局变量是故意的**（`test` / `cursorSelect` / `wgestures` / `btt`），供外部手势 App 通过 `hs.ipc` 调用 —— 这也是 `init.lua:2` 要 `require("hs.ipc")` 的原因。不要把它们改成 local。`wgestures`（`moveApp` / `sendToChatbox` / `clipboardAction`，给 WGestures 用）和 `btt`（`moveSpaceAndApp` / `changeCurrentSpace`，给 BTT 用）就是对外契约，改里面函数名要连带改这两个表、`test.md` 和 BTT / WGestures 里的命令。
+**`init.lua` 里的全局变量是故意的**（`test` / `yabaiPanel` / `wgestures` / `btt`），供外部手势 App 通过 `hs.ipc` 调用 —— 这也是 `init.lua:2` 要 `require("hs.ipc")` 的原因。不要把它们改成 local。`wgestures`（`moveApp` / `sendToChatbox` / `clipboardAction`，给 WGestures 用）和 `btt`（`moveSpaceAndApp` / `changeCurrentSpace`，给 BTT 用）就是对外契约，改里面函数名要连带改这两个表、`test.md` 和 BTT / WGestures 里的命令。
 
 **⚠️ GC 陷阱 —— 本仓库最重要的一条约定**：`hs.caffeinate.watcher`、`hs.timer.doAfter`、`hs.eventtap` 的返回值必须存到 module 级变量（或全局），否则会被 GC 掉，watcher/timer 静默失效。见 `unlock_watcher.lua:36-40`（`-- 不这么做的话会被 GC，watcher 就失效了！`）和 commit `aaeccf0`「修复了doAfter被垃圾回收」。写新代码时照做。
-
-**`common.sequence(steps)`**（`utils/common.lua:29`）：本仓库编排「切窗口 + 敲键盘」时序的标准做法。
-
-```lua
-common.sequence({
-  {0,   function() hs.eventtap.keyStroke({"cmd"}, "c") end},
-  {0.1, function() window_control.focus_app(common.CHATBOX_APP) end},
-  {0.3, function() hs.eventtap.keyStroke({"cmd"}, "v") end},
-})
-```
-注意 **delay 是相对上一步的增量**，不是绝对时间。⚠️ 它内部的 `hs.timer.doAfter` 返回值没存起来（严格说撞在下面的 GC 陷阱上），只是一直没出问题；新写的地方更推荐自己把 timer 存到 module 级变量（`window_control.lua` 的 `spaceSwap.timers` 就是这么做的）。
 
 **快捷键**：只加在 `modules/assign_shortcut_to_function.lua`。多个同类绑定优先用表驱动（该文件注释称之为「推荐做法」）：
 ```lua
 local toggleAppBindings = { {mods = {"option"}, key = "space", app = "Chatbox"} }
 ```
-现有绑定：`⌥Space` 切换 Chatbox、`⌃⌘Z` Obsidian+Chatbox 布局、`⌘⌥T` Kiro CLI → 翻译。space 那几个函数目前**没绑快捷键**，只经 `btt` / `wgestures` + `hs -q -c` 调用。
+现有绑定：`⌥Space` 切换 Chatbox、`⌃Space` 切换 Obsidian、`⌃⌥` + `W/S/A/D/Z/X` yabai 动作。space 那几个函数目前**没绑快捷键**，只经 `btt` / `wgestures` + `hs -q -c` 调用。
 
 **日志**：三种风格并存，改哪个文件就跟哪个文件的风格。主流是带模块前缀的 print：
 ```lua
@@ -186,7 +171,7 @@ yabai -m query --spaces | jq -r '.[] | "disp\(.display) index\(.index) id=\(.id)
 按住 ⇧ 时 `newKeyEvent("right", true):rawFlags()` = `0x20A20002`（带 shift），加 ctrl 后变成 ⌃⇧→，系统没注册这个组合。
 
 ⚠️ `fn` 不能省：`setFlags({ctrl=true})` → `0x040000`，少了 fn 就匹配不上。
-⚠️ 也别改成 `ev.newKeyEvent({"ctrl"}, direction, true)`：那是「合并事件」捷径，实测同样只给 `0x040000`（少 fn），而且带 mods 表会**强制释放**我们刚 post 的 ctrl（官方 Notes，`hs/eventtap.lua:257`）—— 本仓库的 `pasteClipboardToChatbox` / `copyToChatbox` / `modules/kiro-cli_…` 都在用 `keyStroke({"cmd"}, …)`，都挂在 timer 上，随时可能落进那 60ms 窗口，把 ctrl 抢掉。
+⚠️ 也别改成 `ev.newKeyEvent({"ctrl"}, direction, true)`：那是「合并事件」捷径，实测同样只给 `0x040000`（少 fn），而且带 mods 表会**强制释放**我们刚 post 的 ctrl（官方 Notes，`hs/eventtap.lua:257`）—— 本仓库的 `copyToChatbox` / `modules/clipboard_action.lua` 都在用 `keyStroke({"cmd"}, …)`，随时可能落进那 60ms 窗口，把 ctrl 抢掉。
 ⚠️ 顺带：`ev.newKeyEvent(hs.keycodes.map.ctrl, true)` 生成的确实是 `flagsChanged`（实测 `getType()` = 12），这条没问题。
 
 **⚠️⚠️ `hs.timer.waitUntil` 的谓词抛错 = 整个等待静默死掉**。`waitUntil`（`hs/timer.lua:103-129`）用的是 `hs.timer.new(interval, fn)`，**没传 `continueOnError`，默认 `false`** —— 谓词一抛错，timer 当场 stop、`actionFn` **永远不会被调用**，错误只在 console 打一行。所以凡是拿 `waitUntil` 管着一把锁，谓词必须 `pcall`，而且**另外配一个兜底 timer**（`switchGuard` / `busyGuard`），否则锁就是个没有出口的死锁。
@@ -242,6 +227,6 @@ init.lua → unlock_watcher.start()
 ## 已知遗留问题（历史遗留，不用顺手修）
 
 - `modules/test.lua:55` require 了不存在的 `modules.sleep_volume`（已改名 `sleep_mute`），所以 `test.simulateSleep()` 是坏的 —— 用 `test.simulateSleepLogic()`。
-- 几处文件头路径注释过期：`assign_shortcut_to_function.lua:1` 写着 `modules/focus.lua`，`utils/get_cursor_selected_text.lua:1` 写着 `modules/test_copy.lua`。
+- 文件头路径注释过期：`assign_shortcut_to_function.lua:1` 写着 `modules/focus.lua`。
 - `window_control.lua` 里 space 定位有两套并存：`switch_current_space` 走 `hs.spaces`（`neighborSpaceUnderMouse`，快），`swap_space_and_app` 走 yabai（`spaceUnderMouse` + `adjacentSpaceOnDisplay`，因为它接下来无论如何都要 yabai 搬窗口）。两套给的答案一致，是刻意的取舍，不是漏改。
 - `swap_space_and_app` 交换后窗口的层叠次序（z-order）不保证还原，只把原来聚焦的那个抢回最上面。

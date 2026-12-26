@@ -73,7 +73,7 @@ end
 -- getRunningApp: 按 App 名找运行中的应用（忽略大小写的精确匹配）—— 全仓库唯一一份
 -- ⚠️ 别用 hs.application.get() / find()：App 名匹配不上时它们会退回按「窗口标题」找，
 --    返回的第 1 个值可能是 hs.window 而不是 hs.application，接着调 :mainWindow() 直接报错。
---    实际踩法：Obsidian 没开，但编辑器开着 obsidian_chatbox_management.lua 这种标题的窗口。
+--    实际踩法：Obsidian 没开，但编辑器开着文件名带 obsidian 的窗口。
 -- @param appName string
 -- @return hs.application?  找不到返回 nil
 -- ============================================
@@ -119,15 +119,6 @@ end
 local function unmovableHint(appName)
     return string.format("yabai 控制不了 '%s' 的窗口，请手动重启 yabai（yabai --restart-service），还不行就重启一下 %s",
         appName, appName)
-end
-
--- yabai 正在重启时，挡掉这次操作（重启期间所有 yabai 查询都会失败）
--- @return boolean  true = 被挡掉了
-local function blockedByYabaiRestart()
-    if not yabai.isRestarting() then return false end
-    print("[window_control] yabai 正在重启，忽略这次调用")
-    hs.alert.show("⏳ yabai 正在重启，稍后再试")
-    return true
 end
 
 -- yabai 的 display index → 对应的 hs.screen 对象
@@ -692,8 +683,8 @@ local function postSpaceSwitch(direction, method, nb, nth)
     --    手势是用鼠标做的，手上顺带按着 ⌘/⇧/⌥ 再正常不过，这就是「偶尔」的来源。
     --
     --    第二条路径：别处带 mods 表的 hs.eventtap.keyStroke 会【强制释放】我们 post 的 ctrl
-    --    （官方 Notes，hs/eventtap.lua:257；本文件 pasteClipboardToChatbox / copyToChatbox
-    --    和 modules/kiro-cli_… 都在用，都挂在 timer 上，随时可能落进这 60ms 窗口）。
+    --    （官方 Notes，hs/eventtap.lua:257；本文件 copyToChatbox
+    --    和 modules/clipboard_action.lua 都在用，随时可能落进这 60ms 窗口）。
     --
     --    两层加固：
     --      ① 发链之前把悬空的 ctrl 抬一下（链首插一步，见下面）
@@ -877,73 +868,6 @@ function M.toggleApp(appName)
   end
 end
 
--- ============================================
--- toggleAppByBundleID: 用 Bundle ID 切换（更可靠）
--- ============================================
-function M.toggleAppByBundleID(bundleID)
-  local frontApp = hs.application.frontmostApplication()
-  if frontApp and frontApp:bundleID() == bundleID then
-    frontApp:hide()
-  else
-    hs.application.launchOrFocusByBundleID(bundleID)
-  end
-end
-
--- ============================================
--- setAppLayout: 把指定应用的主窗口移动到指定位置
--- @param appName string    应用名
--- @param unitRect table    比例矩形 {x, y, w, h}（0~1）
--- @return boolean          是否成功
--- ============================================
-function M.setAppLayout(appName, unitRect)
-  local app = getRunningApp(appName)
-  if not app then
-    print(string.format("[setAppLayout] 应用未运行: %s", appName))
-    return false
-  end
-  
-  local win = app:mainWindow()
-  if not win then
-    print(string.format("[setAppLayout] 应用无窗口: %s", appName))
-    return false
-  end
-  
-  win:moveToUnit(unitRect)
-  print(string.format("[setAppLayout] %s → %s", appName, hs.inspect(unitRect)))
-  return true
-end
-
--- ============================================
--- setAppLayoutPartialUnit: 按屏幕比例调整窗口，只改传了的那几项
--- ⭐ 传 nil 的那一项保持窗口原状 —— 比如「只把宽度改成屏幕中间 1/3，高度不动」
---    是 moveToUnit 表达不了的（它四项全设）。
--- @param appName string  应用名
--- @param unit table      { x = 0~1, y = 0~1, w = 0~1, h = 0~1 }，可以只给其中几项
--- @return boolean        是否成功
--- ============================================
-function M.setAppLayoutPartialUnit(appName, unit)
-  local app = getRunningApp(appName)
-  local win = app and app:mainWindow()
-  if not win then
-    print(string.format("[setAppLayoutPartialUnit] 拿不到 %s 的窗口", appName))
-    return false
-  end
-
-  -- screen:frame() 是不含菜单栏 / Dock 的可用区域，和 moveToUnit 用的是同一个基准
-  local sf = win:screen():frame()
-  local f  = win:frame()
-
-  -- 注意：Lua 里 0 是真值，所以 x = 0 / y = 0 也能正常走 unit 分支
-  win:setFrame({
-    x = unit.x and (sf.x + sf.w * unit.x) or f.x,
-    y = unit.y and (sf.y + sf.h * unit.y) or f.y,
-    w = unit.w and (sf.w * unit.w)        or f.w,
-    h = unit.h and (sf.h * unit.h)        or f.h,
-  })
-  print(string.format("[setAppLayoutPartialUnit] %s → %s", appName, hs.inspect(unit)))
-  return true
-end
-
 --- App 是不是已经就绪：在前台 + 有窗口
 -- ⭐ 「在前台」才是关键 —— hs.eventtap.keyStroke 是发给前台 App 的，
 --    只判断「窗口出现了」的话，键盘事件可能还打在旧的前台 App 身上。
@@ -979,8 +903,6 @@ function M.focus_app(appName, onReady, timeout, settle)
     if invalidAppName(appName) then
         return fail(string.format("appName 必须是非空字符串，收到 '%s'", tostring(appName)))
     end
-
-    if blockedByYabaiRestart() then return true end
 
     -- 上一次调用还在等这个 App 就绪 → 这次是连按，直接丢掉
     if readyWaits[appName] then
@@ -1029,8 +951,6 @@ function M.move_focused_window_with_direction(direction)
     if not step then
         return fail(string.format("方向只能是 left 或 right，收到 '%s'", tostring(direction)))
     end
-    if blockedByYabaiRestart() then return true end
-
     local win, winErr = getFocusedWindow()
     if not win then return fail(winErr) end
 
@@ -1757,28 +1677,13 @@ function M.pasteClipboardToChatbox(sessionName)
 end
 
 -- ============================================
--- focusChatboxThenExecute: 聚焦 Chatbox，等它到前台 + 有窗口后执行 execute(sessionName)
--- ⭐ 新窗口不再额外沉降（settle = 0）：真正的「界面能用了」由 pasteClipboardToChatbox 用 AX 去等，
---    只做布局的调用方（obsidian_chatbox_management 的 layoutChatbox）也不需要等组件加载
--- @param sessionName string   转发给 execute，见 common.CHATBOX_SESSION
--- @param execute function?    Chatbox 就绪后执行，签名 execute(sessionName)；不传就只聚焦
--- ============================================
-function M.focusChatboxThenExecute(sessionName, execute)
-  -- ⭐ 校验放在切 App 之前：名字错了就什么都别做，省得切过去再失败
-  if not resolveSessionIndex(sessionName) then return end
-
-  M.focus_app(common.CHATBOX_APP, function()
-    if execute then execute(sessionName) end
-  end, nil, 0)
-end
-
--- ============================================
 -- copyToChatbox: 复制选中 → 切到 Chatbox → 发到指定 session
 -- ⭐ 外部入口（wgestures.sendToChatbox）就打在这里，sessionName 是字符串
 -- ⭐ ⌘C 后不固定等，而是等剪贴板 changeCount 变化；没变 = 没选中东西，直接报错不发
 -- @param sessionName string  见 common.CHATBOX_SESSION
 -- ============================================
 function M.copyToChatbox(sessionName)
+  -- ⭐ 校验放在 ⌘C 和切 App 之前：名字错了就什么都别做
   if not resolveSessionIndex(sessionName) then return end
 
   local before = hs.pasteboard.changeCount()
@@ -1795,7 +1700,10 @@ function M.copyToChatbox(sessionName)
         fail("⌘C 之后剪贴板没变化（没选中内容？），不发送")
         return
       end
-      M.focusChatboxThenExecute(sessionName, M.pasteClipboardToChatbox)
+      -- ⭐ settle = 0：新窗口不用固定沉降，「界面真的能用了」由 pasteClipboardToChatbox 用 AX 去等
+      M.focus_app(common.CHATBOX_APP, function()
+        M.pasteClipboardToChatbox(sessionName)
+      end, nil, 0)
     end,
     0.02)
 end
@@ -1925,7 +1833,6 @@ end
 function M.move_focused_window_to_display(direction)
     -- ⭐ 连按保护放第一件事，丢弃时不 print / alert（理由同 swap_space_and_app）
     if displayMove.busy then return true end
-    if blockedByYabaiRestart() then return true end
     displayMove.busy = true
     local okCall, ok, err, handedOff = pcall(moveToDisplay, direction)
     if not okCall then
