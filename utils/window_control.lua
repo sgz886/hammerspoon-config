@@ -1528,11 +1528,6 @@ local function activeSessionIndex(items)
   return nil
 end
 
--- textarea 会把 \r\n 规整成 \n，比较前两边统一一下
-local function normalizeNewlines(s)
-  return (s:gsub("\r\n", "\n"):gsub("\r", "\n"))
-end
-
 -- ============================================
 -- chatboxWaitFor: 轮询直到 probe() 返回非 nil，把那个值交给 onOk
 -- ⭐ probe 的结果直接传下去，不用在回调里再遍历一次 AX 树
@@ -1541,8 +1536,9 @@ end
 -- @param probe function  返回非 nil 表示条件满足
 -- @param timeout number
 -- @param onOk function   onOk(probe 的返回值)
+-- @param timeoutHint function?  超时时调用，返回更具体的提示；返回 nil / 不传就用通用文案
 -- ============================================
-local function chatboxWaitFor(desc, probe, timeout, onOk)
+local function chatboxWaitFor(desc, probe, timeout, onOk, timeoutHint)
   local deadline = hs.timer.secondsSinceEpoch() + timeout
   local result, probeErr
   chatboxSend.timer = hs.timer.waitUntil(
@@ -1555,6 +1551,10 @@ local function chatboxWaitFor(desc, probe, timeout, onOk)
       chatboxSend.timer = nil
       if result == nil then
         chatboxSend.busy = false
+        if timeoutHint and not probeErr then
+          local ok, hint = pcall(timeoutHint)
+          if ok and hint then fail("Chatbox：" .. hint) return end
+        end
         fail(string.format("Chatbox：%s%s，后续动作已取消", desc,
           probeErr and ("时出错：" .. tostring(probeErr)) or string.format("，%.0f 秒内没等到", timeout)))
         return
@@ -1570,11 +1570,13 @@ end
 
 -- ============================================
 -- pasteClipboardToChatbox: 把剪贴板内容发到 Chatbox 的指定 session
---   1. 等界面加载完：输入框、发送按钮、第 index 个 session 条目都在（冷启动的真正就绪信号）
+--   1. 等界面加载完：输入框、第 index 个 session 条目都在（冷启动的真正就绪信号）
+--      ⚠️ 这里不能等「发送」按钮：当前 session 正在生成回复时它会变成「停止」，等它就切不走了
 --      侧边栏折叠着的话 session 列表不在 AX 树里 → 先 AXPress「展开」，切完 session 再折回去
 --   2. 目标 session 已经是当前 session 就跳过；否则对它 AXPress，等它变成活跃
---   3. 输入框 AXValue 直接换成剪贴板内容（原有草稿直接覆盖），等读回一致
+--   3. 输入框 AXValue 直接换成剪贴板内容（原有草稿直接覆盖），等输入框不为空
 --   4. 对「发送」按钮 AXPress，完成（不等输入框变空）
+--      目标 session 自己还在生成回复 → 没有「发送」按钮，内容留在输入框并提示用户，不打断生成
 -- ⭐ 不需要 Chatbox 在前台，也不用先把光标放进输入框
 -- ⭐ 实测直接写 AXValue 再按发送，发出去的就是新内容（React 状态跟得上）
 -- @param sessionName string  见 common.CHATBOX_SESSION
@@ -1593,7 +1595,6 @@ function M.pasteClipboardToChatbox(sessionName)
     fail("剪贴板是空的，没有内容可以发到 Chatbox")
     return
   end
-  local wanted = normalizeNewlines(text)
 
   chatboxSend.busy = true
   local t0 = hs.timer.secondsSinceEpoch()
@@ -1612,14 +1613,22 @@ function M.pasteClipboardToChatbox(sessionName)
     local input = findChatboxControls(win)
     if not input then error("切完 session 找不到输入框") end
     input:setAttributeValue("AXValue", text)
-    -- ⚠️ 写完立刻读回的还是旧值，要轮询到新值出现；发送按钮在这时候一起重新拿
-    chatboxWaitFor("等输入框换成剪贴板内容", function()
+    -- ⭐ 只确认输入框不为空，不跟剪贴板逐字比：AXValue 最多只读回前 10000 个字符，长文本永远比不上
+    -- ⚠️ 写完约 20ms 后才更新，不能同步读；waitUntil 第一次检查在 CHATBOX_POLL 秒之后，已经留够了。
+    --    发送按钮在这时候一起重新拿
+    chatboxWaitFor("等剪贴板内容写入输入框", function()
       local inp, btn = findChatboxControls(win)
       local v = inp and inp:attributeValue("AXValue")
-      if v and btn and normalizeNewlines(v) == wanted then return btn end
+      if btn and v and v ~= "" then return btn end
     end, CHATBOX_FILL_TIMEOUT, function(btn)
       vlog("Chatbox 输入框已替换（%.0fms）", elapsed())
       send(btn)
+    end, function()
+      local inp, btn = findChatboxControls(win)
+      local v = inp and inp:attributeValue("AXValue")
+      if v and v ~= "" and not btn then
+        return string.format("session #%d 可能还在生成回复，内容已放进输入框，请稍后手动发送", index)
+      end
     end)
   end
 
@@ -1649,12 +1658,12 @@ function M.pasteClipboardToChatbox(sessionName)
     end)
   end
 
-  -- 1. 等界面加载完：输入框 + 发送按钮都在，且 侧边栏列出了第 index 个条目 或者 侧边栏是折叠的（有展开按钮）
+  -- 1. 等界面加载完（不管发送按钮，见函数头）：输入框在，且 侧边栏列出了第 index 个条目 或者 侧边栏是折叠的（有展开按钮）
   chatboxWaitFor("等界面加载", function()
     local win = chatboxWindowAX()
     if not win then return nil end
-    local input, btn = findChatboxControls(win)
-    if not (input and btn) then return nil end
+    local input = findChatboxControls(win)
+    if not input then return nil end
     local items = chatboxSessionItems(win)
     if #items >= index then return { win = win, items = items } end
     local expand = findButtonByIcon(win, CHATBOX_AX.SIDEBAR_EXPAND_ICON)

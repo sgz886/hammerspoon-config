@@ -43,7 +43,7 @@ Spoons/         空目录，本配置不使用任何 Spoon（无 hs.loadSpoon）
 | `move_focused_window_with_direction(direction)` | 把当前聚焦窗口挪到同屏左 / 右那一格 space，焦点留在原地。**到边缘会在本屏内绕圈** |
 | `switch_current_space(direction, method?, onDone?)` | 把焦点切到【鼠标所在那块屏】左 / 右那一格。自带边缘判断（**不绕圈**）+ 切没切成的复查补发 + 连按保护。`method` = `"shortcut"`（默认）/ `"yabai"`。**异步**：返回值只表示「发起了」，结果看 `onDone(landed)`（**任何路径都保证被调用一次**，包括被连按保护拦掉时的 `onDone(false)`）|
 | `swap_space_and_app(direction)` | 把当前 space 跟同屏左 / 右那一格【整批互换窗口】，焦点跟着自己的窗口走 |
-| `copyToChatbox(sessionName)` / `pasteClipboardToChatbox(sessionName)` | 复制选中（等剪贴板 changeCount 变化）→ 切 Chatbox 到前台 → **全程走 AX**：等输入框 / 发送按钮出现 → AXPress 切 session（已是目标就跳过）→ 输入框 AXValue 换成剪贴板 → AXPress「发送」。不发按键、不用固定延时；AX 标识见 `CHATBOX_AX` |
+| `copyToChatbox(sessionName)` / `pasteClipboardToChatbox(sessionName)` | 复制选中（等剪贴板 changeCount 变化）→ 切 Chatbox 到前台 → **全程走 AX**：等输入框出现 → AXPress 切 session（已是目标就跳过）→ 输入框 AXValue 换成剪贴板 → AXPress「发送」（目标 session 还在生成回复时没有这个按钮，内容留在输入框并提示）。不发按键、不用固定延时；AX 标识见 `CHATBOX_AX` |
 | `app_is_ready(appName)` | App 是否已在前台且有窗口。⚠️ 它是个**全局函数**（`window_control.lua:725` 写成了 `function app_is_ready(...)` 而不是 `function M.app_is_ready(...)`），所以要 `app_is_ready("X")` 这么调，不是 `window_control.app_is_ready("X")` |
 
 ## 代码约定
