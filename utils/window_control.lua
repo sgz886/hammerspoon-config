@@ -971,9 +971,11 @@ end
 -- @param appName string    应用名，如 "Obsidian"
 -- @param onReady function? App 就绪后执行；超时则不执行，只报错
 -- @param timeout number?   等待上限，默认 READY_TIMEOUT 秒
+-- @param settle number?    新窗口的沉降秒数，默认 READY_SETTLE。
+--                          ⭐ 调用方自己有「真就绪」判断时传 0（比如 Chatbox 用 AX 等输入框出现），不用再白等
 -- @return boolean  聚焦动作本身是否成功（不代表 App 已经就绪）
 -- @return string?  失败原因
-function M.focus_app(appName, onReady, timeout)
+function M.focus_app(appName, onReady, timeout, settle)
     if invalidAppName(appName) then
         return fail(string.format("appName 必须是非空字符串，收到 '%s'", tostring(appName)))
     end
@@ -994,7 +996,7 @@ function M.focus_app(appName, onReady, timeout)
 
     -- ⭐ 现在没窗口 = 待会儿那个窗口是新建的，需要沉降等组件加载；
     --    已经有窗口就只是切前台 / 挪 space，不用等。
-    local settle = win and 0 or READY_SETTLE
+    settle = win and 0 or (settle or READY_SETTLE)
 
     -- 判断不了内置屏的时候不报错，直接落到通用路径
     if info and isBuiltinDisplay(info.display) then
@@ -1462,71 +1464,340 @@ function M.swap_space_and_app(direction)
 end
 
 -- ============================================
--- resolveSessionHotkey: session 名 → ⌘+数字
--- ⚠️ sessionName 是外部输入（wgestures / hs -c 手敲），认不出来就当场报错，
---    别让 nil 一路漏到 keyStroke 里 —— 那会切完 App 才炸，现场只剩「什么也没发生」。
--- @param sessionName string
--- @return string?  认不出来返回 nil（已提示用户）
+-- Chatbox：全程走 AX（Accessibility），不发按键、不用固定延时
+-- ⭐ 每一步都读 Chatbox 的 AX 树确认「真的到了」再走下一步：
+--    界面加载完（输入框 + 发送按钮都在）→ 切到目标 session → 输入框换成剪贴板内容 → 按「发送」
+-- ⭐ AX 读写都不需要 Chatbox 在前台（2026-12-26 实测）；切到前台只是为了让用户看回复
+-- ⚠️ 下面这些标识都是从 Chatbox 1.25.2 的 AX 树里实测出来的，Chatbox 升级改了 UI 就可能失效 ——
+--    失效时表现为某一步超时报错、什么都不发，不会发错地方。到时候重新探一遍 AX 树改这几个常量。
 -- ============================================
-local function resolveSessionHotkey(sessionName)
-  local hotkey = common.CHATBOX_SESSION_HOTKEY[sessionName]
-  if not hotkey then
+local CHATBOX_AX = {
+  INPUT_DOM_ID        = "message-input",                        -- 输入框 AXTextArea 的 AXDOMIdentifier
+  -- 发送按钮 AXButton 的 AXDescription，随 UI 语言变：中文「发送」、英文「Send」。
+  -- ⚠️ 这里一律写小写，比较时先把 AXDescription 转小写（不区分大小写）
+  SEND_DESCS          = { ["发送"] = true, ["send"] = true },
+  SESSION_LIST_CLASS  = "sidebar-session-list",                 -- 左侧 session 列表容器
+  SESSION_ITEM_CLASS  = "group/session-item",                   -- 每个 session 条目（从上往下，置顶 + 对话连着数）
+  -- ⚠️ 活跃条目只能靠这个样式 class 认：AXSelected 全是 false、AXARIACurrent 全是 nil
+  SESSION_ACTIVE_CLASS = "bg-chatbox-background-secondary-hover",
+  -- 侧边栏展开 / 折叠按钮：按里面图标的 class 认（AXDescription 是「展开」/「折叠」，随 UI 语言变，图标不变）
+  -- ⚠️ 侧边栏折叠时 session 列表整个不在 AX 树里，要切 session 只能先展开
+  SIDEBAR_EXPAND_ICON   = "tabler-icon-layout-sidebar-left-expand",
+  SIDEBAR_COLLAPSE_ICON = "tabler-icon-layout-sidebar-left-collapse",
+}
+
+-- 各步骤的等待上限（秒）。这是【超时】不是延时：条件一满足就立刻往下走
+local CHATBOX_UI_TIMEOUT      = 10   -- 冷启动 / 重开窗口后等界面挂载
+local CHATBOX_SWITCH_TIMEOUT  = 2    -- 等切 session 生效
+local CHATBOX_FILL_TIMEOUT    = 1    -- 等输入框换成新内容（写完立刻读是旧值，~20ms 后才更新）
+local CHATBOX_COPY_TIMEOUT    = 1    -- ⌘C 后等剪贴板变化
+-- 轮询间隔。⚠️ 一次整树遍历 ~70ms（同步、占主线程），别轮询得太密
+local CHATBOX_POLL            = 0.15
+
+-- ⚠️ 正在跑的等待 timer 必须存 module 级，不然会被 GC，等待静默失效
+-- busy = 一次发送还没走完；连按时直接丢掉，别让两串流程同时改输入框
+local chatboxSend = { busy = false, timer = nil }
+
+-- ============================================
+-- resolveSessionIndex: session 名 → 侧边栏序号（从 1 开始）
+-- ⚠️ sessionName 是外部输入（wgestures / hs -c 手敲），认不出来就当场报错，
+--    别让 nil 一路漏下去 —— 那会切完 App 才炸，现场只剩「什么也没发生」。
+-- @param sessionName string
+-- @return integer?  认不出来返回 nil（已提示用户）
+-- ============================================
+local function resolveSessionIndex(sessionName)
+  local index = common.CHATBOX_SESSION_INDEX[sessionName]
+  if not index then
     local valid = {}
-    for name in pairs(common.CHATBOX_SESSION_HOTKEY) do table.insert(valid, name) end
+    for name in pairs(common.CHATBOX_SESSION_INDEX) do table.insert(valid, name) end
     table.sort(valid)
     fail(string.format("未知的 Chatbox session: %s（可用：%s）",
                        tostring(sessionName), table.concat(valid, ", ")))
     return nil
   end
-  return hotkey
+  return index
+end
+
+-- AX 元素的 class 列表里有没有 name
+local function axHasClass(el, name)
+  for _, c in ipairs(el:attributeValue("AXDOMClassList") or {}) do
+    if c == name then return true end
+  end
+  return false
+end
+
+-- Chatbox 主窗口的 AX 元素；没运行 / 没窗口返回 nil
+-- ⭐ 顺手打开 AXManualAccessibility：Electron 默认不建 AX 树，要外部打开这个开关（已经是 true 就是无操作）
+local function chatboxWindowAX()
+  local app = getRunningApp(common.CHATBOX_APP)
+  if not app then return nil end
+  local appEl = hs.axuielement.applicationElement(app)
+  if not appEl then return nil end
+  appEl:setAttributeValue("AXManualAccessibility", true)
+  return appEl:attributeValue("AXMainWindow")
+end
+
+-- 一次遍历同时找输入框和发送按钮，两个都找到就提前收手
+-- @return input?, sendButton?
+local function findChatboxControls(win)
+  local input, send
+  local function walk(el, depth)
+    if (input and send) or depth > 40 then return end
+    if not input and el:attributeValue("AXDOMIdentifier") == CHATBOX_AX.INPUT_DOM_ID then
+      input = el
+    elseif not send and el:attributeValue("AXRole") == "AXButton" then
+      local desc = el:attributeValue("AXDescription")
+      if type(desc) == "string" and CHATBOX_AX.SEND_DESCS[desc:lower()] then send = el end
+    end
+    for _, child in ipairs(el:attributeValue("AXChildren") or {}) do
+      walk(child, depth + 1)
+      if input and send then return end
+    end
+  end
+  walk(win, 0)
+  return input, send
+end
+
+-- 左侧 session 条目，按从上往下的顺序
+local function chatboxSessionItems(win)
+  local list
+  local function findList(el, depth)
+    if list or depth > 15 then return end
+    if axHasClass(el, CHATBOX_AX.SESSION_LIST_CLASS) then list = el return end
+    for _, child in ipairs(el:attributeValue("AXChildren") or {}) do
+      findList(child, depth + 1)
+      if list then return end
+    end
+  end
+  findList(win, 0)
+
+  local items = {}
+  local function collect(el, depth)
+    if depth > 6 then return end
+    if axHasClass(el, CHATBOX_AX.SESSION_ITEM_CLASS) then table.insert(items, el) return end
+    for _, child in ipairs(el:attributeValue("AXChildren") or {}) do collect(child, depth + 1) end
+  end
+  if list then collect(list, 0) end
+  return items
+end
+
+-- 找「直接子元素里有 class 为 iconClass 的图标」的 AXButton（侧边栏展开 / 折叠按钮在窗口顶部，深度很浅）
+local function findButtonByIcon(win, iconClass)
+  local found
+  local function walk(el, depth)
+    if found or depth > 14 then return end
+    if el:attributeValue("AXRole") == "AXButton" then
+      for _, child in ipairs(el:attributeValue("AXChildren") or {}) do
+        if axHasClass(child, iconClass) then found = el return end
+      end
+    end
+    for _, child in ipairs(el:attributeValue("AXChildren") or {}) do
+      walk(child, depth + 1)
+      if found then return end
+    end
+  end
+  walk(win, 0)
+  return found
+end
+
+-- 当前活跃 session 的序号；认不出来返回 nil
+local function activeSessionIndex(items)
+  for i, item in ipairs(items) do
+    if axHasClass(item, CHATBOX_AX.SESSION_ACTIVE_CLASS) then return i end
+  end
+  return nil
+end
+
+-- textarea 会把 \r\n 规整成 \n，比较前两边统一一下
+local function normalizeNewlines(s)
+  return (s:gsub("\r\n", "\n"):gsub("\r", "\n"))
 end
 
 -- ============================================
--- pasteClipboardToChatbox: 在 Chatbox 里切到指定 session → 新建对话 → 粘贴 → 发送
--- ⚠️ 不负责切换 App。调用前 Chatbox 必须【已经在前台】，否则这串按键会打到别的 App 上，
---    所以只在 M.focus_app 的 onReady 回调里调它。
+-- chatboxWaitFor: 轮询直到 probe() 返回非 nil，把那个值交给 onOk
+-- ⭐ probe 的结果直接传下去，不用在回调里再遍历一次 AX 树
+-- ⚠️ 超时 / probe 抛错都【不会】回调 onOk，只报错并放掉 busy —— 发错地方比什么都不做更糟
+-- @param desc string     这一步在等什么，用于报错
+-- @param probe function  返回非 nil 表示条件满足
+-- @param timeout number
+-- @param onOk function   onOk(probe 的返回值)
+-- ============================================
+local function chatboxWaitFor(desc, probe, timeout, onOk)
+  local deadline = hs.timer.secondsSinceEpoch() + timeout
+  local result, probeErr
+  chatboxSend.timer = hs.timer.waitUntil(
+    function()
+      local ok, v = pcall(probe)
+      if ok then result = v else probeErr = v end
+      return result ~= nil or probeErr ~= nil or hs.timer.secondsSinceEpoch() > deadline
+    end,
+    function()
+      chatboxSend.timer = nil
+      if result == nil then
+        chatboxSend.busy = false
+        fail(string.format("Chatbox：%s%s，后续动作已取消", desc,
+          probeErr and ("时出错：" .. tostring(probeErr)) or string.format("，%.0f 秒内没等到", timeout)))
+        return
+      end
+      local ok, err = pcall(onOk, result)
+      if not ok then
+        chatboxSend.busy = false
+        fail("Chatbox：" .. desc .. " 之后出错：" .. tostring(err))
+      end
+    end,
+    CHATBOX_POLL)
+end
+
+-- ============================================
+-- pasteClipboardToChatbox: 把剪贴板内容发到 Chatbox 的指定 session
+--   1. 等界面加载完：输入框、发送按钮、第 index 个 session 条目都在（冷启动的真正就绪信号）
+--      侧边栏折叠着的话 session 列表不在 AX 树里 → 先 AXPress「展开」，切完 session 再折回去
+--   2. 目标 session 已经是当前 session 就跳过；否则对它 AXPress，等它变成活跃
+--   3. 输入框 AXValue 直接换成剪贴板内容（原有草稿直接覆盖），等读回一致
+--   4. 对「发送」按钮 AXPress，完成（不等输入框变空）
+-- ⭐ 不需要 Chatbox 在前台，也不用先把光标放进输入框
+-- ⭐ 实测直接写 AXValue 再按发送，发出去的就是新内容（React 状态跟得上）
 -- @param sessionName string  见 common.CHATBOX_SESSION
 -- ============================================
 function M.pasteClipboardToChatbox(sessionName)
-  -- ⭐ 先取好 hotkey 再进 sequence：查表放到 timer 回调里的话，按键那一步还能失败一次
-  local hotkey = resolveSessionHotkey(sessionName)
-  if not hotkey then return end
+  local index = resolveSessionIndex(sessionName)
+  if not index then return end
 
-  common.sequence({
-    {0.2, function() hs.eventtap.keyStroke({"cmd"}, hotkey) end},
-    {0.1, function() hs.eventtap.keyStroke({"cmd"}, "i") end},
-    {0.3, function() hs.eventtap.keyStroke({"cmd"}, "v") end},
-    {0.2, function() hs.eventtap.keyStroke({"cmd"}, "return") end},
-  })
+  if chatboxSend.busy then
+    print("[window_control] Chatbox 上一次发送还没走完，忽略这次调用")
+    return
+  end
+
+  local text = hs.pasteboard.getContents()
+  if not text or text == "" then
+    fail("剪贴板是空的，没有内容可以发到 Chatbox")
+    return
+  end
+  local wanted = normalizeNewlines(text)
+
+  chatboxSend.busy = true
+  local t0 = hs.timer.secondsSinceEpoch()
+  local function elapsed() return (hs.timer.secondsSinceEpoch() - t0) * 1000 end
+
+  -- 4. 发送
+  local function send(sendButton)
+    sendButton:performAction("AXPress")
+    chatboxSend.busy = false
+    print(string.format("[window_control] ✅ Chatbox 已发送到 session #%d（%d 字，%.0fms）",
+      index, utf8.len(text) or #text, elapsed()))
+  end
+
+  -- 3. 换内容：切 session 后元素可能重建了，重新找一次再写
+  local function fill(win)
+    local input = findChatboxControls(win)
+    if not input then error("切完 session 找不到输入框") end
+    input:setAttributeValue("AXValue", text)
+    -- ⚠️ 写完立刻读回的还是旧值，要轮询到新值出现；发送按钮在这时候一起重新拿
+    chatboxWaitFor("等输入框换成剪贴板内容", function()
+      local inp, btn = findChatboxControls(win)
+      local v = inp and inp:attributeValue("AXValue")
+      if v and btn and normalizeNewlines(v) == wanted then return btn end
+    end, CHATBOX_FILL_TIMEOUT, function(btn)
+      vlog("Chatbox 输入框已替换（%.0fms）", elapsed())
+      send(btn)
+    end)
+  end
+
+  -- 2b. 切 session：已经是目标就跳过；切完（或跳过）后，侧边栏是我们临时展开的就折回去，再换内容
+  -- @param collapseAfter boolean  侧边栏原本是折叠的
+  local function switchSession(win, items, collapseAfter)
+    local function done()
+      if collapseAfter then
+        -- 还原用户的布局。折叠失败不影响发送，只记一笔
+        local collapse = findButtonByIcon(win, CHATBOX_AX.SIDEBAR_COLLAPSE_ICON)
+        if collapse then collapse:performAction("AXPress")
+        else print("[window_control] ⚠️ Chatbox 找不到侧边栏折叠按钮，侧边栏保持展开") end
+      end
+      fill(win)
+    end
+
+    if activeSessionIndex(items) == index then
+      vlog("Chatbox 已经在 session #%d，跳过切换", index)
+      return done()
+    end
+    items[index]:performAction("AXPress")
+    chatboxWaitFor(string.format("等切到 session #%d", index), function()
+      if activeSessionIndex(chatboxSessionItems(win)) == index then return true end
+    end, CHATBOX_SWITCH_TIMEOUT, function()
+      vlog("Chatbox 已切到 session #%d（%.0fms）", index, elapsed())
+      done()
+    end)
+  end
+
+  -- 1. 等界面加载完：输入框 + 发送按钮都在，且 侧边栏列出了第 index 个条目 或者 侧边栏是折叠的（有展开按钮）
+  chatboxWaitFor("等界面加载", function()
+    local win = chatboxWindowAX()
+    if not win then return nil end
+    local input, btn = findChatboxControls(win)
+    if not (input and btn) then return nil end
+    local items = chatboxSessionItems(win)
+    if #items >= index then return { win = win, items = items } end
+    local expand = findButtonByIcon(win, CHATBOX_AX.SIDEBAR_EXPAND_ICON)
+    if expand then return { win = win, expand = expand } end
+    return nil   -- 侧边栏开着但还没渲染完（冷启动），继续等
+  end, CHATBOX_UI_TIMEOUT, function(ui)
+    vlog("Chatbox 界面就绪（%.0fms）", elapsed())
+    if ui.items then return switchSession(ui.win, ui.items, false) end
+
+    -- 2a. 侧边栏折叠着：session 列表不在 AX 树里，先展开（实测 ~150ms 列表出现）
+    ui.expand:performAction("AXPress")
+    chatboxWaitFor("等侧边栏展开", function()
+      local items = chatboxSessionItems(ui.win)
+      if #items >= index then return items end
+    end, CHATBOX_SWITCH_TIMEOUT, function(items)
+      vlog("Chatbox 侧边栏已展开（%.0fms）", elapsed())
+      switchSession(ui.win, items, true)
+    end)
+  end)
 end
 
 -- ============================================
--- focusChatboxThenExecute: 聚焦 Chatbox，等它真正就绪后执行 execute(sessionName)
--- ⭐ execute 挂在 focus_app 的就绪回调里，不用固定延时去赌 Chatbox 什么时候起来 ——
---    App 被整个关掉过的话冷启动要好几秒。没能在超时时间内到前台，execute 就不会执行
---    （keyStroke 打到别的 App 上比什么都不做更糟，这条由 focus_app 保证）。
+-- focusChatboxThenExecute: 聚焦 Chatbox，等它到前台 + 有窗口后执行 execute(sessionName)
+-- ⭐ 新窗口不再额外沉降（settle = 0）：真正的「界面能用了」由 pasteClipboardToChatbox 用 AX 去等，
+--    只做布局的调用方（obsidian_chatbox_management 的 layoutChatbox）也不需要等组件加载
 -- @param sessionName string   转发给 execute，见 common.CHATBOX_SESSION
 -- @param execute function?    Chatbox 就绪后执行，签名 execute(sessionName)；不传就只聚焦
 -- ============================================
 function M.focusChatboxThenExecute(sessionName, execute)
   -- ⭐ 校验放在切 App 之前：名字错了就什么都别做，省得切过去再失败
-  if not resolveSessionHotkey(sessionName) then return end
+  if not resolveSessionIndex(sessionName) then return end
 
   M.focus_app(common.CHATBOX_APP, function()
     if execute then execute(sessionName) end
-  end)
+  end, nil, 0)
 end
 
 -- ============================================
--- copyToChatbox: 复制选中 → 切到 Chatbox → 粘贴发送
+-- copyToChatbox: 复制选中 → 切到 Chatbox → 发到指定 session
 -- ⭐ 外部入口（wgestures.sendToChatbox）就打在这里，sessionName 是字符串
+-- ⭐ ⌘C 后不固定等，而是等剪贴板 changeCount 变化；没变 = 没选中东西，直接报错不发
 -- @param sessionName string  见 common.CHATBOX_SESSION
 -- ============================================
 function M.copyToChatbox(sessionName)
-  common.sequence({
-    {0,   function() hs.eventtap.keyStroke({"cmd"}, "c") end},
-    {0.1, function() M.focusChatboxThenExecute(sessionName, M.pasteClipboardToChatbox) end},
-  })
+  if not resolveSessionIndex(sessionName) then return end
+
+  local before = hs.pasteboard.changeCount()
+  hs.eventtap.keyStroke({"cmd"}, "c")
+
+  local deadline = hs.timer.secondsSinceEpoch() + CHATBOX_COPY_TIMEOUT
+  chatboxSend.copyTimer = hs.timer.waitUntil(
+    function()
+      return hs.pasteboard.changeCount() ~= before or hs.timer.secondsSinceEpoch() > deadline
+    end,
+    function()
+      chatboxSend.copyTimer = nil
+      if hs.pasteboard.changeCount() == before then
+        fail("⌘C 之后剪贴板没变化（没选中内容？），不发送")
+        return
+      end
+      M.focusChatboxThenExecute(sessionName, M.pasteClipboardToChatbox)
+    end,
+    0.02)
 end
 
 -- ============================================

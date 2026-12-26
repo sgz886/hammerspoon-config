@@ -15,11 +15,12 @@ M.CHATBOX_SESSION = {
   TRANSLATOR  = "translator",
 }
 
--- session 名 → 在 Chatbox 里切过去的 ⌘+数字（= 侧边栏里的序号）
+-- session 名 → Chatbox 左侧 sidebar 里的序号（从上往下数，从 1 开始；「置顶」和「对话」两组连着数）
+-- window_control 用 AX 对第 N 个条目 AXPress 来切 session，不再发 ⌘+数字
 -- 键写成 CHATBOX_SESSION.XXX 而不是裸字符串，所以这张表的键不可能拼错
-M.CHATBOX_SESSION_HOTKEY = {
-  [M.CHATBOX_SESSION.TEXT_POLISH] = "1",
-  [M.CHATBOX_SESSION.TRANSLATOR]  = "2",
+M.CHATBOX_SESSION_INDEX = {
+  [M.CHATBOX_SESSION.TEXT_POLISH] = 1,
+  [M.CHATBOX_SESSION.TRANSLATOR]  = 2,
 }
 
 -- ============================================

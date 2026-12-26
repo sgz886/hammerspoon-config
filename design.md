@@ -31,7 +31,7 @@ Spoons/         空目录，本配置不使用任何 Spoon（无 hs.loadSpoon）
 |---|---|
 | `yabai.lua` | `M.query(...)`（跑 `yabai -m query …` 并解析 JSON）、`M.command(...)`、`M.isAvailable()`、`M.binary`。**全仓库唯一和 yabai 说话的地方**，薄封装，不含业务逻辑 |
 | `window_control.lua` | 窗口 / space 编排中枢（见下面「window_control 的公开 API」） |
-| `common.lua` | `M.sequence(steps)`、`M.CHATBOX_APP` / `M.OBSIDIAN_APP`、`M.CHATBOX_SESSION` + `M.CHATBOX_SESSION_HOTKEY` |
+| `common.lua` | `M.sequence(steps)`、`M.CHATBOX_APP` / `M.OBSIDIAN_APP`、`M.CHATBOX_SESSION` + `M.CHATBOX_SESSION_INDEX`（session → 侧边栏序号） |
 | `get_cursor_selected_text.lua` | `M.getSelectedText()`、`M.alertSelectedText()`、`M.test()`。走 Accessibility API（`hs.axuielement` → `AXFocusedUIElement` → `AXSelectedText`） |
 | `browser.lua` | `M.openInChromeOnSpace(url)`（当前 space 有 Chrome 窗口就新开 tab，否则新窗口）、`M.openInNewChromeWindow(url)`、`M.encode(s)` |
 | `popup.lua` | 可复用 hs.webview 小弹窗：`M.show{title, body?, options?, closeLabel?}`、`M.choose(title, {{label, onSelect}})`、`M.message(title, body)`、`M.close()`。键盘 1..9 选 / Esc 关，不阻塞主线程，同时只留一个 |
@@ -41,13 +41,13 @@ Spoons/         空目录，本配置不使用任何 Spoon（无 hs.loadSpoon）
 
 | 函数 | 作用 |
 |---|---|
-| `focus_app(appName, onReady?, timeout?)` | ⭐ 聚焦 App 的唯一入口（含连按保护 + 就绪等待 + 沉降期） |
+| `focus_app(appName, onReady?, timeout?, settle?)` | ⭐ 聚焦 App 的唯一入口（含连按保护 + 就绪等待 + 沉降期；`settle` 传 0 跳过新窗口沉降） |
 | `toggleApp(appName)` / `toggleAppByBundleID(id)` | 已在最前就隐藏，否则聚焦 |
 | `setAppLayout(appName, unitRect)` / `setAppLayoutPartialUnit(appName, unit)` | 按屏幕比例摆窗口；后者只改传了的那几项 |
 | `move_focused_window_with_direction(direction)` | 把当前聚焦窗口挪到同屏左 / 右那一格 space，焦点留在原地。**到边缘会在本屏内绕圈** |
 | `switch_current_space(direction, method?, onDone?)` | 把焦点切到【鼠标所在那块屏】左 / 右那一格。自带边缘判断（**不绕圈**）+ 切没切成的复查补发 + 连按保护。`method` = `"shortcut"`（默认）/ `"yabai"`。**异步**：返回值只表示「发起了」，结果看 `onDone(landed)`（**任何路径都保证被调用一次**，包括被连按保护拦掉时的 `onDone(false)`）|
 | `swap_space_and_app(direction)` | 把当前 space 跟同屏左 / 右那一格【整批互换窗口】，焦点跟着自己的窗口走 |
-| `copyToChatbox(sessionName)` / `focusChatboxThenExecute(...)` / `pasteClipboardToChatbox(...)` | 复制选中 → 切 Chatbox → 粘贴发送 |
+| `copyToChatbox(sessionName)` / `focusChatboxThenExecute(...)` / `pasteClipboardToChatbox(...)` | 复制选中（等剪贴板 changeCount 变化）→ 切 Chatbox 到前台 → **全程走 AX**：等输入框 / 发送按钮出现 → AXPress 切 session（已是目标就跳过）→ 输入框 AXValue 换成剪贴板 → AXPress「发送」。不发按键、不用固定延时；AX 标识见 `CHATBOX_AX` |
 | `app_is_ready(appName)` | App 是否已在前台且有窗口。⚠️ 它是个**全局函数**（`window_control.lua:725` 写成了 `function app_is_ready(...)` 而不是 `function M.app_is_ready(...)`），所以要 `app_is_ready("X")` 这么调，不是 `window_control.app_is_ready("X")` |
 
 ## 代码约定
